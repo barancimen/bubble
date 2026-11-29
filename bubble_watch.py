@@ -2925,7 +2925,7 @@ def main():
         "<!doctype html><html><head><meta charset='utf-8'>",
         "<meta name='viewport' content='width=device-width,initial-scale=1'>",
         f"<meta name='generated' content='{NOW:%Y-%m-%dT%H:%M:%SZ}'>",  # read by site/src/worker.js
-        f"<title>AI Bubble Watch</title><style>{CSS}</style></head><body>",
+        f"<title>bubble</title><style>{CSS}</style></head><body>",
         "<h1>AI Bubble Watch</h1>",
         f'<p class="muted">This page tracks signs that the AI boom is turning into a bust, using free public '
         f"data. It was last updated {generated}. Each signal has its own warning line, and there's no overall "
