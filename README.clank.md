@@ -11,8 +11,8 @@ The signals come from three sources. The first is Ares's Fall 2026 newsletter "I
 | Section | Data | Function |
 |---|---|---|
 | Corporate bond spreads | FRED | `block_spreads` |
+| Default risk from credit default swaps, charted for CoreWeave, Oracle and Nvidia | DTCC swap trades, via `cds/cds_signal.py`, with share prices from Yahoo Finance and levels reported in the press | `block_cds` |
 | Market-implied ratings of ten AI companies | DTCC swap trades, with agency ratings and a ratings grid from Groundbreaker | `block_cds_ratings` |
-| Default risk from credit default swaps, charted for CoreWeave, Oracle and Nvidia | DTCC swap trades, via `cds/cds_signal.py` | `block_cds` |
 | Share prices of heavily indebted AI companies, with QQQ and two data center landlords | Yahoo Finance | `block_weak_borrowers` |
 | Big tech's capital spending and free cash flow | SEC EDGAR | `block_hyperscalers` |
 | Revenue against capital spending | SEC EDGAR | `block_payback` |
@@ -23,7 +23,7 @@ The signals come from three sources. The first is Ares's Fall 2026 newsletter "I
 | GPU rental prices, on demand, spot and reserved | GetDeploying CSV files | `block_gpu_prices` |
 | Investment in computers and software as a share of GDP | FRED | `block_buildout` |
 | Businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
-| Annuity sales | LIMRA press releases, read by DeepSeek | `block_annuities` |
+| Annuity sales | LIMRA press releases, read by DeepSeek, and an eighth news feed | `block_annuities` |
 | News, in seven feeds | Google News RSS, judged by DeepSeek | `block_news` |
 
 None of these needs an API key except DeepSeek, which reads its key from `DEEPSEEK_API_KEY` or `.deepseek_api_key`.
@@ -47,7 +47,7 @@ These are generated and not in git: `dashboard.html`, `llms.txt`, `dashboard-pre
 
 ## How it runs
 
-Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about three and a half minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` doesn't serve `llms.txt`.
+Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about five minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` doesn't serve `llms.txt`.
 
 To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.com" python3 bubble_watch.py` and then `./site/publish.sh`.
 
@@ -89,7 +89,7 @@ For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Googl
 
 ## Checking a change
 
-Run `python3 -m unittest test_bubble_watch`, which takes about a second. The CDS tests, `cd cds && python3 -m unittest test_cds_signal`, take about 30 seconds.
+Run `python3 -m unittest test_bubble_watch`, which takes about a second. The CDS tests, `cd cds && python3 -m unittest test_cds_signal`, take about a minute.
 
 Run `python3 bubble_watch.py --cached` to rebuild the page from the responses saved by the last full run. It writes `dashboard-preview.html` and `llms-preview.txt`, makes no network or model calls and takes a little over a minute. A source added since the last full run has no saved response, so its section shows an error until the next full run.
 

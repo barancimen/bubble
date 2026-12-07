@@ -18,7 +18,8 @@ script. Standard library only; no installs needed.
     python3 bubble_watch.py --cached
 
 rebuilds the page from the responses saved by the last full run, without any network or
-DeepSeek calls: use it to check layout and wording changes in a few seconds.
+DeepSeek calls: use it to check layout and wording changes in about a minute. It writes
+dashboard-preview.html and llms-preview.txt, never the live files.
 """
 import csv
 import functools
@@ -516,7 +517,7 @@ def slug(title):
 
 def line(rule, crossed, detail=""):
     """The worry line for one signal and whether it is crossed now (crossed=None means the
-    reader has to check it by hand). rule completes the sentence "Start to worry when ..."."""
+    reader has to check it by hand). rule completes the sentence "Worry if ..."."""
     if SECTION[0]:
         STATUS.append((*SECTION[0], crossed))
     if crossed is None:

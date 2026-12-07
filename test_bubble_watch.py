@@ -1,6 +1,5 @@
 """Tests for bubble_watch.py (LIMRA checks, spreads, weak borrowers, Oracle prepayments, stores). Run with: python3 -m unittest test_bubble_watch"""
 import io
-import json
 import os
 import tempfile
 import unittest

@@ -19,7 +19,7 @@ python3 -m unittest test_cds_signal         # tests
 ```
 
 `cds_check.py` reads only the cached DTCC files (`dtcc_cache/`, refreshed by the dashboard's
-daily cron run). It downloads nothing and doesn't change what the dashboard shows. It prints the
+cron runs). It downloads nothing and doesn't change what the dashboard shows. It prints the
 median 5-year default probability and its 5-year spread, the range and number of trades, the two
 readings for any trades where the data don't say who paid the up-front, and any level in
 `published_levels.csv` within a day of the date.
