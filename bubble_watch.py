@@ -3017,7 +3017,8 @@ def md_url(url):
 
 
 def md_table(header, rows):
-    cells = lambda row: "| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |"
+    # a cell is one line, whatever its text holds
+    cells = lambda row: "| " + " | ".join(" ".join(str(c).split()).replace("|", "\\|") for c in row) + " |"
     return [cells(header), "|" + "---|" * len(header)] + [cells(r) for r in rows]
 
 

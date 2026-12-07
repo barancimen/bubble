@@ -867,6 +867,7 @@ class MarkdownPage(unittest.TestCase):
         html = b.table(["Company", "Cash flow ($B)"], [["MSFT", b.billions(-5.9e9, True)], ["A|B", b.not_available("x")]])
         self.assertEqual(self.md(html), "| Company | Cash flow ($B) |\n|---|---|\n| MSFT | **-5.9** |\n"
                                         "| A\\|B | not available today (x) |\n")
+        self.assertEqual(b.md_table(["A"], [["one\ntwo"]])[2], "| one two |")  # a cell never breaks its row
 
     def test_stories_keep_their_folded_reports(self):
         story = lambda n, more=(): {"headlines": [{"date": f"2026-12-0{i}", "link": f"https://n.test/{i}",
