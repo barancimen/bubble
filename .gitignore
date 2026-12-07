@@ -18,3 +18,7 @@ cds/dtcc_missing.json
 
 # Built by --cached runs; the live page is dashboard.html
 dashboard-preview.html
+
+# The page as Markdown, written next to dashboard.html (and its --cached preview)
+llms.txt
+llms-preview.txt

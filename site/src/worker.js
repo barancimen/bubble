@@ -1,5 +1,7 @@
-// Serves dashboard.html, and nothing else, at gestaltschaft.com/bubble (a port of serve_dashboard.py).
+// Serves dashboard.html at gestaltschaft.com/bubble (a port of serve_dashboard.py), the same page as
+// Markdown at /bubble/llms.txt, and nothing else.
 import page from "../public/dashboard.html";
+import llms from "../public/llms.txt";
 
 const STALE_HOURS = 30; // the page is rebuilt twice a day; older than this means a run or an upload failed
 
@@ -22,21 +24,24 @@ export default {
     if (url.pathname === "/bubble/") {
       return Response.redirect(`${url.origin}/bubble${url.search}`, 301);
     }
-    if (url.pathname !== "/bubble") {
+    const text = url.pathname === "/bubble/llms.txt";
+    if (url.pathname !== "/bubble" && !text) {
       return new Response("Not found", { status: 404, headers: SECURITY_HEADERS });
     }
     if (request.method !== "GET" && request.method !== "HEAD") {
       return new Response("Method not allowed", { status: 405, headers: { ...SECURITY_HEADERS, Allow: "GET, HEAD" } });
     }
-    let body = page;
+    let body = text ? llms : page;
     const age = (Date.now() - GENERATED) / 3.6e6;
     if (!(age <= STALE_HOURS)) { // say so on the page itself, so nobody reads old numbers as today's
       const when = Number.isNaN(age) ? "at an unknown time" : `${Math.round(age)} hours ago`;
-      body = body.replace("<body>", '<body><p style="border:2px solid #b00020;padding:8px;font-weight:700">' +
-        `This page was last rebuilt ${when}: the update has failed, so these numbers may be out of date.</p>`);
+      const notice = `This page was last rebuilt ${when}: the update has failed, so these numbers may be out of date.`;
+      body = text
+        ? body.replace("\n", `\n\n**${notice}**\n`) // under the title, which is the first line
+        : body.replace("<body>", `<body><p style="border:2px solid #b00020;padding:8px;font-weight:700">${notice}</p>`);
     }
     return new Response(request.method === "HEAD" ? null : body, {
-      headers: { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+      headers: { ...SECURITY_HEADERS, "Content-Type": `text/${text ? "plain" : "html"}; charset=utf-8` },
     });
   },
 };

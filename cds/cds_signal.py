@@ -626,6 +626,38 @@ def _money(v):
     return f"${v:,.0f}" if v >= 10 else f"${v:g}"
 
 
+def _period(s, end):
+    """A month's name, or the days it covers so far if it is the month of `end`."""
+    return (f"{s.month:%b} 1–{s.last.day}, {s.month:%Y}" if (s.last.year, s.last.month) == (end.year, end.month)
+            else f"{s.month:%b %Y}")
+
+
+def month_table(data, end):
+    """(header, rows) with the monthly estimates svg_chart draws, one row per month that has trades,
+    for the text version of the page. The note says what the chart shows by the look of a dot: a
+    hollow one (settled by infer_sides), a band (both readings) or a faded one (few trading days)."""
+    rows = []
+    for s in data:
+        if s.median is None:
+            continue
+        note = []
+        if s.unresolved:
+            estimate = (f"{s.median * 100:.0f}% if the buyers paid the up-front payments and {s.alt * 100:.0f}% if "
+                        "the sellers did")
+            note.append("The data don't show who paid the up-front payments.")
+        else:
+            estimate = f"{s.median * 100:.1f}%"
+        if s.inferred:
+            note.append("The data don't show who paid the up-front payments, and this reading fits the months "
+                        f"around it better than the other one, {s.alt * 100:.1f}%.")
+        if s.days < MIN_DAYS:
+            note.append(f"There {'was' if s.days == 1 else 'were'} only {s.days} trading day{'s' * (s.days != 1)}, so "
+                        "treat this with caution.")
+        interval = "" if s.unresolved or s.inferred else f"{s.lo * 100:.1f}% to {s.hi * 100:.1f}%"
+        rows.append([_period(s, end), estimate, interval, s.n, s.days, " ".join(note)])
+    return ["Month", "Chance of default in five years", "90% interval", "Trades", "Trading days", "Note"], rows
+
+
 def svg_chart(ticker, data, closes, start, end, top=None, reported=()):
     """One ticker: monthly 5y default probability from DTCC trades (right axis, from 0%, on the
     scale top = (max, step) shared by every company so they can be compared), levels reported in
@@ -668,9 +700,7 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=()):
         for v in _log_ticks(lo / 1.05, hi * 1.05):
             out.append(f'<text x="{ML - 6}" y="{yp(v) + 4:.1f}" text-anchor="end" fill="{TEXT}">{_money(v)}</text>')
 
-    def period(s):
-        return (f"{s.month:%b} 1–{s.last.day}, {s.month:%Y}" if (s.last.year, s.last.month) == (end.year, end.month)
-                else f"{s.month:%b %Y}")
+    period = lambda s: _period(s, end)
 
     # DTCC estimate: a line through settled months with enough trading days, 90% interval, dots
     run = []

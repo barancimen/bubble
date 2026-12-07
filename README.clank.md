@@ -1,6 +1,6 @@
 # AI Bubble Watch
 
-This repo builds a single web page that tracks signs that the AI investment boom is turning into a bust. It is live at gestaltschaft.com/bubble. `README.md` belongs to the owner and should only be changed when they ask. This file is for agents working on the code.
+This repo builds a single web page that tracks signs that the AI investment boom is turning into a bust. It is live at gestaltschaft.com/bubble, and the same page is served as Markdown for language models at gestaltschaft.com/bubble/llms.txt. `README.md` belongs to the owner and should only be changed when they ask. This file is for agents working on the code.
 
 ## What the page shows
 
@@ -41,13 +41,13 @@ None of these needs an API key except DeepSeek, which reads its key from `DEEPSE
 | `cds/cds_check.py`, `cds/pd.py`, `cds/pd_history.py`, `cds/common.py` | Command-line tools for checking CDS numbers. |
 | `cds/cds.py` | An older standalone DTCC downloader that needs pandas and requests. The page doesn't use it. |
 | `serve_dashboard.py` | A small server for the page on port 8080. Its systemd service, `bubble-dashboard`, is installed but disabled. |
-| `site/` | The Cloudflare Worker that serves the page. `publish.sh` copies `dashboard.html` into it and deploys with wrangler. |
+| `site/` | The Cloudflare Worker that serves the page and `llms.txt`. `publish.sh` copies `dashboard.html` and `llms.txt` into it and deploys with wrangler. |
 
-These are generated and not in git: `dashboard.html`, `dashboard-preview.html`, `data/`, `cds/dtcc_cache/`, `site/public/` and `site/node_modules/`.
+These are generated and not in git: `dashboard.html`, `llms.txt`, `dashboard-preview.html`, `llms-preview.txt`, `data/`, `cds/dtcc_cache/`, `site/public/` and `site/node_modules/`.
 
 ## How it runs
 
-Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about three and a half minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner if the page is more than 30 hours old.
+Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about three and a half minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` doesn't serve `llms.txt`.
 
 To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.com" python3 bubble_watch.py` and then `./site/publish.sh`.
 
@@ -60,6 +60,16 @@ Every download goes through `fetch`. It saves each response in `data/http_cache`
 `line(rule, crossed, detail)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `rule` completes the sentence "Worry if ...". Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page. `no_line` is for signals without a fixed line.
 
 Thresholds are constants near the top of the file, and the page text is built from them.
+
+## The Markdown version
+
+`main` writes the page twice, as `dashboard.html` and as `llms.txt`. `markdown` converts the finished HTML, so the two always say the same thing and a block only has to produce HTML. It knows only the elements this script writes. If a block starts using a new element, add it to the `Markdown` class and to its tests.
+
+A chart can't be read as text, so each chart keeps the values it draws. `column_chart` and `line_chart` do this themselves, and `block_cds` does it for the CDS charts, by calling `with_values`. That numbers the chart with a `data-chart` attribute and stores its tables in `CHARTS`. Where the HTML has the chart, the Markdown has a line starting "Chart:" with the chart's `aria-label`, followed by those tables. A new kind of chart needs its own `with_values` call, or it is left out of `llms.txt`.
+
+The Markdown differs from the page in a few ways. Links within the page become plain text, the copy of a chart sized for phones is dropped, red and bold text are both bold, and a warning line is a quoted block. `LLMS_NOTE` is added after the opening paragraph. If the conversion fails, `llms.txt` says so in one line, because the Worker would otherwise go on serving the last one as if it were new.
+
+The page starts with an HTML comment, `LLMS_COMMENT`, that tells bots where the Markdown is.
 
 Some data is kept between runs in `data/`. `headlines.json` stores every headline and the model's verdict on it, so each headline is judged once. `limra.json` stores the figures read from each LIMRA release. `oracle_prepayments.json` stores a figure that Oracle tags only in its own XBRL extension. `cds_news.json` stores CDS levels read from headlines.
 
@@ -81,7 +91,7 @@ For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Googl
 
 Run `python3 -m unittest test_bubble_watch`, which takes about a second. The CDS tests, `cd cds && python3 -m unittest test_cds_signal`, take about 30 seconds.
 
-Run `python3 bubble_watch.py --cached` to rebuild the page from the responses saved by the last full run. It writes `dashboard-preview.html`, makes no network or model calls and takes under a minute. A source added since the last full run has no saved response, so its section shows an error until the next full run.
+Run `python3 bubble_watch.py --cached` to rebuild the page from the responses saved by the last full run. It writes `dashboard-preview.html` and `llms-preview.txt`, makes no network or model calls and takes a little over a minute. A source added since the last full run has no saved response, so its section shows an error until the next full run.
 
 The tests look for the phrases "There's a warning today", "There's no warning today" and "This needs checking by hand today". If you change that wording, change the tests too.
 

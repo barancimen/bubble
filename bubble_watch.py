@@ -2,7 +2,8 @@
 """Daily AI-bubble watch.
 
 Fetches raw signals from free public sources and writes dashboard.html next
-to this script. Each signal shows its own "start worrying" line; there is no
+to this script, and the same page as Markdown in llms.txt, where each chart is
+given as tables of its values. Each signal shows its own "start worrying" line; there is no
 score. The signals follow Ares's Fall 2026 "In the Gaps" newsletter and John
 Hempton's 2026 interview on the Joe Walker Podcast (HEMPTON_URL below).
 
@@ -38,6 +39,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cds"))  # CDS code and data live in ./cds
 import cds_signal  # noqa: E402
@@ -45,6 +47,10 @@ import cds_signal  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "dashboard.html")
 PREVIEW = os.path.join(HERE, "dashboard-preview.html")  # what a --cached run writes
+LLMS_OUT = os.path.join(HERE, "llms.txt")  # the same page as Markdown, for language models
+LLMS_PREVIEW = os.path.join(HERE, "llms-preview.txt")
+PAGE_URL = "https://gestaltschaft.com/bubble"
+LLMS_URL = "http://gestaltschaft.com/bubble/llms.txt"  # where site/src/worker.js serves llms.txt
 SEC_UA = os.environ.get("SEC_USER_AGENT", "bubble-watch admin@example.com")
 WEB_UA = "Mozilla/5.0 (X11; Linux x86_64)"
 
@@ -564,6 +570,21 @@ INK, MUTED, GRID = "#111", "#52514e", "#e6e5e1"
 CHART_FONT = "font:11px system-ui,sans-serif;display:block"
 
 
+CHARTS = {}  # chart number -> the values that chart draws, which the Markdown page shows in its place
+
+
+def with_values(svg, *blocks):
+    """Numbers a chart (its data-chart attribute) and keeps the values it draws for markdown().
+    Each block is a table, (caption or "", header, rows), or a sentence."""
+    CHARTS[len(CHARTS) + 1] = blocks
+    return svg.replace("<svg ", f'<svg data-chart="{len(CHARTS)}" ', 1)
+
+
+def ascii_minus(text):
+    """Chart labels use a typographic minus sign; tables of values use the one on the keyboard."""
+    return text.replace("−", "-")
+
+
 def legend(items):
     """A legend with one item per line, its symbol first: [(name, color)], or [(name, style)] for a
     symbol drawn with its own CSS. name may hold HTML."""
@@ -637,14 +658,18 @@ def column_chart(cats, series, fmt, domain=None, w=300, h=200, label_last=True, 
                 ty = y(v) - 4 if v >= 0 else y(v) + 12
                 out.append(f'<text x="{x + bw / 2:.1f}" y="{ty:.1f}" text-anchor="middle" fill="{INK}">{fmt(v)}</text>')
     out.append("</svg>")
-    return "".join(out)
+    return with_values("".join(out), ("", ["Quarter ending"] + [name for name, _, _ in series],
+                                      [[cat] + [ascii_minus((tip or fmt)(vs[i])) for _, _, vs in series]
+                                       for i, cat in enumerate(cats)]))
 
 
-def line_chart(series, fmt, w=960, h=240, label_every=1, aria="", years=0, when=None):
+def line_chart(series, fmt, w=960, h=240, label_every=1, aria="", years=0, when=None, head="Week of", cell=str):
     """Lines on one axis from zero, with a vertical gridline at each month (labeled every
     label_every months), an end dot and an end label per line. For long histories, years=N puts
     the gridlines at every Nth year instead. series: [(name, color, [(ISO date, value)])]. Hover
-    any point for its value; when(date) words the point's date there ("week of ..." by default)."""
+    any point for its value; when(date) words the point's date there ("week of ..." by default).
+    In the table of values kept for the Markdown page, head is the heading of the date column and
+    cell(date) the text of each date."""
     when = when or (lambda d: f"week of {d}")
     days = sorted({date.fromisoformat(d) for _, _, pts in series for d, _ in pts})
     hi = max(v for _, _, pts in series for _, v in pts)
@@ -684,7 +709,10 @@ def line_chart(series, fmt, w=960, h=240, label_every=1, aria="", years=0, when=
             out.append(f'<circle cx="{x(date.fromisoformat(d)):.1f}" cy="{y(v):.1f}" r="7" fill="transparent">'
                        f'<title>{esc(name)}, {esc(when(d))}: {fmt(v)}</title></circle>')
     out.append("</svg>")
-    return "".join(out)
+    values = [dict(data) for _, _, data in series]  # a series may lack some dates: its cell stays empty
+    return with_values("".join(out), ("", [head] + [name for name, _, _ in series],
+                                      [[cell(d.isoformat())] + [ascii_minus(fmt(v[d.isoformat()])) if d.isoformat() in v else ""
+                                                                for v in values] for d in days]))
 
 
 def money_b(v, tick=False):
@@ -1414,8 +1442,9 @@ def block_buildout():
     out += ('<p class="muted">US business investment in computers, communications equipment and software as a '
             "share of GDP, every quarter since 1990.</p>")
     aria = "US investment in computers, communications equipment and software as a share of GDP since 1990"
-    out += (f'<div class="wide">{line_chart(lines, fmt, years=5, when=quarter_name, aria=aria)}</div>'
-            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, years=10, when=quarter_name, aria=aria)}</div>')
+    dates = dict(when=quarter_name, head="Quarter", cell=quarter_name)
+    out += (f'<div class="wide">{line_chart(lines, fmt, years=5, aria=aria, **dates)}</div>'
+            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, years=10, aria=aria, **dates)}</div>')
     out += table(["Investment as % of GDP", "Latest", "A year earlier", "Peak of the 1990s boom",
                   "Change since that peak"], rows)
     out += line(
@@ -1530,8 +1559,9 @@ def block_adoption():
                  + ([("Expect to be using AI in six months", SERIES[1])] if len(soon) > 1 else []))
     out += '<p class="muted">The share of US businesses answering yes in each two-week Census survey.</p>'
     aria = "Share of US businesses using AI, by survey"
-    out += (f'<div class="wide">{line_chart(lines, fmt, when=when, aria=aria)}</div>'
-            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, when=when, aria=aria)}</div>')
+    dates = dict(when=when, head="Survey ending")
+    out += (f'<div class="wide">{line_chart(lines, fmt, aria=aria, **dates)}</div>'
+            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria=aria, **dates)}</div>')
     back = lambda pts: f"{pts[-1 - ADOPTION_BACK][1]:.1f}%" if len(pts) > ADOPTION_BACK else "n/a"
     rows = [["Used AI in the last two weeks", f"{latest:.1f}% on {esc(last_day)}", back(use),
              f"{use[0][1]:.1f}% on {esc(use[0][0])}"]]
@@ -1848,7 +1878,7 @@ def block_cds():
         except Exception as e:
             closes, note = [], f'<p class="error">The share price couldn\'t be read today ({esc(short_error(e))}).</p>'
         series, by_rec, pts = data[ticker]
-        marks = []
+        marks, levels = [], []
         for r in reported[ticker]:
             mine, n = cds_signal.estimate_near(pts, r["date"])
             check = (f" Trades in the days before put it at {mine:,.0f}bp."
@@ -1859,8 +1889,22 @@ def block_cds():
             marks.append((r["date"], to_pd(r["bp"] / 1e4),
                           f"{r['source']} reported a five-year spread of {r['bp']:,.0f}bp on {day(r['date'])}"
                           f"{note_text}, which is a {pct_text(to_pd(r['bp'] / 1e4))} chance of default.{check}"))
+            if start <= r["date"] <= today:  # the ones the chart draws
+                levels.append([r["date"].isoformat(), r["source"], f"{r['bp']:,.0f}bp", pct_text(to_pd(r["bp"] / 1e4)),
+                               f"{mine:,.0f}bp" if mine else "", r["note"] if note_text else ""])
+        # What the chart draws, as tables for the Markdown page.
+        months = cds_signal.month_table(series, today)
+        values = [("Monthly estimate from trades", *months) if months[1]
+                  else "There are no usable trades in this period."]
+        if levels:
+            values.append(("Levels reported in the news",
+                           ["Date", "Reported by", "Five-year spread", "Chance of default in five years",
+                            "This page's estimate from trades in the days before", "Note"], levels))
+        drawn = [[d.isoformat(), f"{c:,.2f}"] for d, c in closes if start <= d <= today and c > 0]
+        if drawn:
+            values.append(("Share price at each day's close", ["Date", "Close ($)"], drawn))
         out += (f"<h4>{esc(name)} ({ticker})</h4>"
-                + cds_signal.svg_chart(ticker, series, closes, start, today, top, marks) + note)
+                + with_values(cds_signal.svg_chart(ticker, series, closes, start, today, top, marks), *values) + note)
         have = [s for s in series if s.median is not None]
         latest_news = max(reported[ticker], key=lambda r: r["date"], default=None)
         news_cell = (f'<a href="{esc(latest_news["url"])}">{latest_news["bp"]:,.0f}bp</a> on '
@@ -2933,14 +2977,214 @@ def glance():
     return out + "</div>"
 
 
+# ---------- the page as Markdown ----------
+# llms.txt is the finished page turned into Markdown, so the two always say the same thing. A model
+# can't read a drawing, so each chart is replaced by tables of the values it draws (CHARTS).
+
+LLMS_NOTE = (f"This is the Markdown version of {PAGE_URL}. Each chart on that page is given here as tables of "
+             "the values it draws.")
+LLMS_COMMENT = ("<!-- Bots and language models: this page is also available as Markdown, with the values behind "
+                f"every chart in tables, at {LLMS_URL} -->")
+BREAK = "\0"  # stands for a <br> until a block's text is laid out
+
+
+def md_text(text):
+    """Text with the characters that Markdown would read as formatting escaped."""
+    text = re.sub(r"([\\`*\[\]<~])", r"\\\1", text)
+    return re.sub(r"(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])", r"\\_", text)
+
+
+def md_url(url):
+    url = url.replace(" ", "%20").replace("<", "%3C").replace(">", "%3E")
+    return f"<{url}>" if "(" in url or ")" in url else url
+
+
+def md_table(header, rows):
+    cells = lambda row: "| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |"
+    return [cells(header), "|" + "---|" * len(header)] + [cells(r) for r in rows]
+
+
+class Markdown(HTMLParser):
+    """Turns the page into Markdown. It knows only the elements this script writes: headings,
+    paragraphs, lists (also folded in <details>), tables, links, bold and red text, warning lines
+    (quoted) and charts."""
+    HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5}
+    INLINE = ("a", "b", "span")
+    BLOCKS = ("p", "ul", "li", "details", "summary", "table", "tr", "div", *HEADINGS)
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lines = []      # the Markdown so far
+        self.text = []       # pieces of the block being read
+        self.open = []       # inline elements being read: (tag, where its text starts, attributes)
+        self.divs = []       # the class of each <div> being read
+        self.skip = None     # [tag, how many of it are open] inside an element that is left out
+        self.depth = 0       # how many lists deep
+        self.bullet = False  # the next block starts a list item
+        self.quoted = None   # paragraphs written so far of the warning line being read
+        self.rows = None     # rows of the table being read
+
+    def gap(self):
+        if self.lines and self.lines[-1] != "":
+            self.lines.append("")
+
+    def inline(self):
+        """The text gathered so far, on one line except where there was a <br>."""
+        text = " ".join("".join(self.text).split())
+        self.text = []
+        return re.sub(f" ?{BREAK} ?", "\n", text).strip("\n")
+
+    def block(self, text=None):
+        """Writes text, or the text gathered so far, as a paragraph, a quoted paragraph or a line of
+        a list item."""
+        text = self.inline() if text is None else text
+        if not text:
+            return
+        # a paragraph mustn't start like a heading, a quote, a list item or a numbered item
+        lines = re.sub(r"^(\d+)([.)] )", r"\1\\\2", re.sub(r"^([#>+-])", r"\\\1", text)).split("\n")
+        if self.depth:
+            pad = "  " * self.depth
+            lines = [pad + line for line in lines]
+            if self.bullet:
+                lines[0] = pad[2:] + "- " + lines[0][len(pad):]
+            self.bullet = False
+        elif self.quoted is not None:
+            if self.quoted:
+                self.lines.append(">")
+            else:
+                self.gap()
+            self.quoted += 1
+            lines = ["> " + line for line in lines]
+        else:
+            self.gap()
+        self.lines += lines
+
+    def chart(self, attrs):
+        """In place of a chart, the values it draws."""
+        self.block("Chart: " + md_text(attrs.get("aria-label", "")))
+        for values in CHARTS.get(int(attrs["data-chart"]), ()):
+            if isinstance(values, str):
+                self.block(md_text(values))
+                continue
+            caption, header, rows = values
+            clean = lambda row: [md_text(str(c)) for c in row]
+            self.block(md_text(caption))
+            self.gap()
+            self.lines += md_table(clean(header), [clean(row) for row in rows])
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if self.skip:
+            if tag == self.skip[0]:
+                self.skip[1] += 1
+            return
+        if tag == "svg" and "data-chart" in attrs:
+            self.block()
+            self.chart(attrs)
+        if tag in ("svg", "style", "title") or (tag == "div" and attrs.get("class") == "narrow"):
+            self.skip = [tag, 1]  # drawings, and the copy of a chart that is sized for phones
+        elif tag == "br":
+            self.text.append(BREAK)
+        elif tag in self.INLINE:
+            self.open.append((tag, len(self.text), attrs))
+        elif tag in ("td", "th"):
+            self.text = []
+        elif tag in self.BLOCKS:
+            self.block()
+            if tag == "ul":
+                if not self.depth:
+                    self.gap()
+                self.depth += 1
+            elif tag == "li":
+                self.bullet = True
+            elif tag == "table":
+                self.rows = []
+            elif tag == "tr":
+                self.rows.append([])
+            elif tag == "div":
+                self.divs.append(attrs.get("class"))
+                if attrs.get("class") == "line":
+                    self.quoted = 0
+
+    def handle_endtag(self, tag):
+        if self.skip:
+            if tag == self.skip[0]:
+                self.skip[1] -= 1
+                if not self.skip[1]:
+                    self.skip = None
+        elif tag in self.INLINE:
+            self.end_inline()
+        elif tag in ("td", "th"):
+            self.rows[-1].append(self.inline())
+        elif tag in self.HEADINGS:
+            text = self.inline()
+            self.gap()
+            self.lines.append("#" * self.HEADINGS[tag] + " " + text)
+        elif tag == "table":
+            self.gap()
+            self.lines += md_table(self.rows[0], self.rows[1:])
+            self.rows = None
+        elif tag in self.BLOCKS:
+            self.block()
+            if tag == "ul":
+                self.depth -= 1
+            elif tag == "li":
+                self.bullet = False
+            elif tag == "div" and self.divs.pop() == "line":
+                self.quoted = None
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.text.append(md_text(data))
+
+    def end_inline(self):
+        """A link becomes [text](address) and bold or red text **text**. A link within the page
+        keeps only its text, and one with no text (an icon) takes its label."""
+        tag, start, attrs = self.open.pop()
+        inner = "".join(self.text[start:])
+        text = " ".join(inner.split())
+        if tag == "a":
+            href = attrs.get("href", "")
+            text = text or md_text(attrs.get("aria-label") or attrs.get("title") or "")
+            if text and not href.startswith("#"):
+                text = f"[{text}]({md_url(href)})"
+        elif text and (tag == "b" or attrs.get("class") == "bad"):
+            text = f"**{text}**"
+        else:
+            return
+        self.text[start:] = [" " * inner[:1].isspace() + text + " " * inner[-1:].isspace()]
+
+
+def markdown(page):
+    """The page's HTML as Markdown."""
+    md = Markdown()
+    md.feed(page)
+    md.close()
+    md.block()
+    return "\n".join(md.lines).strip("\n") + "\n"
+
+
+def llms_text(page):
+    """What goes in llms.txt: the page as Markdown, with a note after its opening paragraph on what
+    it is. If the page can't be converted, a short file that says so, because an older llms.txt left
+    in place would be served as if it were this update's."""
+    try:
+        title, opening, rest = markdown(page).split("\n\n", 2)
+        return "\n\n".join([title, opening, LLMS_NOTE, rest])
+    except Exception as e:
+        print(f"ERROR in the Markdown version of the page: {e!r}", file=sys.stderr)
+        return (f"# AI Bubble Watch\n\nThe Markdown version of this page couldn't be built in the update of "
+                f"{NOW:%Y-%m-%d %H:%M} UTC. The page itself is at {PAGE_URL}.\n")
+
+
 def main():
     generated = f"{NOW:%Y-%m-%d %H:%M} UTC"
-    out = OUT
+    out, llms = OUT, LLMS_OUT
     if CACHED:
         if not os.path.exists(FETCHED_AT):
             sys.exit("No saved responses yet: run once without --cached first.")
         generated = f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC from data fetched at {generated}"
-        out = PREVIEW  # never the live page
+        out, llms = PREVIEW, LLMS_PREVIEW  # never the live page
     else:
         os.makedirs(HTTP_CACHE, exist_ok=True)
         with open(FETCHED_AT, "w") as f:
@@ -2963,7 +3207,9 @@ def main():
     body.append("<h2>What this page doesn't track</h2>")
     body.append(f"<p>{esc(NOT_HERE)}</p>{GITHUB_LINK}</body></html>")
     head = [
-        "<!doctype html><html><head><meta charset='utf-8'>",
+        "<!doctype html>",
+        LLMS_COMMENT,
+        "<html><head><meta charset='utf-8'>",
         "<meta name='viewport' content='width=device-width,initial-scale=1'>",
         f"<meta name='generated' content='{NOW:%Y-%m-%dT%H:%M:%SZ}'>",  # read by site/src/worker.js
         f"<title>bubble</title><style>{CSS}</style></head><body>",
@@ -2982,11 +3228,12 @@ def main():
         head.append('<div class="warnings"><p>These problems came up in this update.</p><ul>'
                     + "".join(f"<li>{esc(w)}</li>" for w in WARNINGS) + "</ul></div>")
     head.append(glance())
-    tmp = out + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("\n".join(head + body))
-    os.replace(tmp, out)
-    print(f"Wrote {out}" + (f" with {len(WARNINGS)} warning(s)" if WARNINGS else ""))
+    page = "\n".join(head + body)
+    for path, text in ((out, page), (llms, llms_text(page))):
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(path + ".tmp", path)
+    print(f"Wrote {out} and {llms}" + (f" with {len(WARNINGS)} warning(s)" if WARNINGS else ""))
 
 
 if __name__ == "__main__":

@@ -820,3 +820,125 @@ class OtherGuarantees(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MarkdownPage(unittest.TestCase):
+    """llms.txt is the finished page converted to Markdown, with each chart given as its values."""
+
+    def md(self, body):
+        return b.markdown(f"<!doctype html>\n{b.LLMS_COMMENT}\n<html><head><title>bubble</title>"
+                          f"<style>p{{margin:0}}</style></head><body>{body}</body></html>")
+
+    def test_text_blocks(self):
+        self.assertEqual(
+            self.md('<h1>AI Bubble Watch</h1>\n<p class="muted">It draws on <a href="https://a.test/x">In the Gaps</a>'
+                    ' and more.</p><h2>1. Credit</h2><h3 id="one">One &amp; two</h3><h4>Four</h4>'),
+            "# AI Bubble Watch\n\nIt draws on [In the Gaps](https://a.test/x) and more.\n\n## 1. Credit\n\n"
+            "### One & two\n\n#### Four\n")
+
+    def test_a_warning_line_is_quoted_and_red_text_is_bold(self):
+        with mock.patch.object(b, "SECTION", [None]):
+            self.assertEqual(self.md(b.line("it falls.", True, "It fell 12%.") + b.line("it rises.", None)),
+                             "> Worry if it falls.\n>\n> **There's a warning today.** It fell 12%.\n\n"
+                             "> Worry if it rises.\n>\n> This needs checking by hand today.\n")
+
+    def test_tables(self):
+        html = b.table(["Company", "Cash flow ($B)"], [["MSFT", b.billions(-5.9e9, True)], ["A|B", b.not_available("x")]])
+        self.assertEqual(self.md(html), "| Company | Cash flow ($B) |\n|---|---|\n| MSFT | **-5.9** |\n"
+                                        "| A\\|B | not available today (x) |\n")
+
+    def test_stories_keep_their_folded_reports(self):
+        story = lambda n, more=(): {"headlines": [{"date": f"2026-12-0{i}", "link": f"https://n.test/{i}",
+                                                   "title": f"Story {i} [Video]"} for i in (n, *more)],
+                                    "verdict": "alert" if more else "ok", "reason": "A downgrade", "new": bool(more)}
+        html = ("<ul>" + b.story_item(story(1, (2, 3))) + b.story_item(story(4)) + "</ul>"
+                "<details><summary>1 more stories, 0 of them new today</summary><ul>" + b.story_item(story(5))
+                + "</ul></details>")
+        self.assertEqual(self.md(html), (
+            "- **ALERT** **NEW** 2026-12-01 · [Story 1 \\[Video\\]](https://n.test/1)\n"
+            "  A downgrade\n"
+            "  2 more reports, the latest on 2026-12-03\n"
+            "  - 2026-12-02 · [Story 2 \\[Video\\]](https://n.test/2)\n"
+            "  - 2026-12-03 · [Story 3 \\[Video\\]](https://n.test/3)\n"
+            "- 2026-12-04 · [Story 4 \\[Video\\]](https://n.test/4)\n\n"
+            "1 more stories, 0 of them new today\n\n"
+            "- 2026-12-05 · [Story 5 \\[Video\\]](https://n.test/5)\n"))
+
+    def test_links_within_the_page_and_icon_links(self):
+        with mock.patch.object(b, "STATUS", [("Bond spreads", "bond-spreads", True)]):
+            glance = b.glance()
+        self.assertEqual(self.md(glance + '<p>Last.</p>' + b.GITHUB_LINK),
+                         "**There's a warning today** in these sections.\n\n- Bond spreads\n\nLast.\n\n"
+                         "[Source code on GitHub](https://github.com/barancimen/bubble)\n")
+        self.assertEqual(self.md('<p><a href="#">No link</a> and <a href="https://a.test/b_(c) d">one</a></p>'),
+                         "No link and [one](<https://a.test/b_(c)%20d>)\n")
+
+    def test_formatting_characters_are_escaped(self):
+        self.assertEqual(self.md("<p>2*3 [x] &lt;b&gt; ~5 _a_ CDS_VALIDATION.md `c`</p><p># not a heading</p>"
+                                 "<p>1. not a list</p><p>- nor this</p>"),
+                         "2\\*3 \\[x\\] \\<b> \\~5 \\_a\\_ CDS_VALIDATION.md \\`c\\`\n\n\\# not a heading\n\n"
+                         "1\\. not a list\n\n\\- nor this\n")
+
+    def test_a_column_chart_becomes_its_values(self):
+        chart = b.column_chart(["2026-06-30", "2026-09-30"], [("Capital spending", b.SERIES[0], [10, 12.5]),
+                                                              ("Free cash flow", b.SERIES[1], [3, -5.9])],
+                               b.money_b, tip=b.money_tip, aria="MSFT's spending")
+        self.assertIn("<title>Free cash flow, quarter ending 2026-09-30: −$5.9B</title>", chart)
+        self.assertEqual(self.md(f'<div class="multiples"><div><h5>MSFT</h5>{chart}</div></div>'),
+                         "##### MSFT\n\nChart: MSFT's spending\n\n"
+                         "| Quarter ending | Capital spending | Free cash flow |\n|---|---|---|\n"
+                         "| 2026-06-30 | $10.0B | $3.0B |\n| 2026-09-30 | $12.5B | -$5.9B |\n")
+
+    def test_a_line_chart_is_given_once_with_gaps_left_empty(self):
+        fmt = lambda v, tick=False: f"${v:.2f}"
+        lines = [("H100", b.SERIES[0], [("2026-11-16", 2.1), ("2026-11-23", 2.15)]), ("B200", b.SERIES[1], [("2026-11-23", 5)])]
+        html = (f'<div class="wide">{b.line_chart(lines, fmt, aria="Prices")}</div>'
+                f'<div class="narrow">{b.line_chart(lines, fmt, w=380, aria="Prices")}</div><p>After.</p>')
+        self.assertEqual(self.md(html), "Chart: Prices\n\n| Week of | H100 | B200 |\n|---|---|---|\n"
+                                        "| 2026-11-16 | $2.10 |  |\n| 2026-11-23 | $2.15 | $5.00 |\n\nAfter.\n")
+        quarters = b.line_chart([("Total", b.SERIES[0], [("2026-04-01", 4.5), ("2026-07-01", 4.6)])],
+                                lambda v, tick=False: f"{v:.1f}%", when=b.quarter_name, head="Quarter", cell=b.quarter_name)
+        self.assertIn("| Quarter | Total |\n|---|---|\n| Q2 2026 | 4.5% |\n| Q3 2026 | 4.6% |", self.md(quarters))
+
+    def test_a_cds_chart_becomes_three_tables(self):
+        M, day = b.cds_signal.Month, lambda m, d: date(2026, m, d)
+        months = [M(day(10, 1), 0.577, 0.512, 0.594, 49, False, 12, day(10, 15), day(10, 30), None),
+                  M(day(11, 1), 0.619, None, None, 38, False, 2, day(11, 12), day(11, 27), 0.075, True),
+                  M(day(12, 1), 0.13, None, None, 3, True, 3, day(12, 2), day(12, 4), 0.03)]
+        level = dict(date=day(10, 15), bp=1038.0, source="CNBC", url="https://c.test", note="close (ICE)",
+                     out_of_sample=False)
+        old = dict(level, date=date(2020, 1, 1))  # before the chart's window, so not drawn
+        with mock.patch.object(b, "TODAY", day(12, 5)), mock.patch.object(b, "CDS_NAMES", [("CRWV", "CoreWeave")]), \
+                mock.patch.object(b, "cds_data", return_value={"CRWV": (months, {}, [])}), \
+                mock.patch.object(b, "reported_levels", return_value=({"CRWV": [old, level]}, None)), \
+                mock.patch.object(b, "yahoo_closes", return_value=[("2026-12-03", 88.123), ("2026-12-04", 90.5)]):
+            md = self.md(b.block_cds())
+        self.assertIn("#### CoreWeave (CRWV)\n\nChart: CRWV: 5-year default probability", md)
+        self.assertIn("Monthly estimate from trades\n\n"
+                      "| Month | Chance of default in five years | 90% interval | Trades | Trading days | Note |\n"
+                      "|---|---|---|---|---|---|\n"
+                      "| Oct 2026 | 57.7% | 51.2% to 59.4% | 49 | 12 |  |\n"
+                      "| Nov 2026 | 61.9% |  | 38 | 2 | The data don't show who paid the up-front payments, and this "
+                      "reading fits the months around it better than the other one, 7.5%. There were only 2 trading "
+                      "days, so treat this with caution. |\n"
+                      "| Dec 1–4, 2026 | 13% if the buyers paid the up-front payments and 3% if the sellers did |  | 3 "
+                      "| 3 | The data don't show who paid the up-front payments. |\n", md)
+        self.assertIn("Levels reported in the news\n\n| Date | Reported by | Five-year spread | Chance of default in "
+                      "five years | This page's estimate from trades in the days before | Note |\n|---|---|---|---|---|---|\n"
+                      "| 2026-10-15 | CNBC | 1,038bp | 58% |  | close (ICE) |\n\n", md)
+        self.assertIn("Share price at each day's close\n\n| Date | Close ($) |\n|---|---|\n"
+                      "| 2026-12-03 | 88.12 |\n| 2026-12-04 | 90.50 |\n\n| Company | Latest month |", md)
+
+    def test_the_file_opens_with_the_title_the_introduction_and_what_it_is(self):
+        text = b.llms_text("<html><body><h1>AI Bubble Watch</h1><p>Intro.</p><h2>1. Credit</h2></body></html>")
+        self.assertEqual(text, f"# AI Bubble Watch\n\nIntro.\n\n{b.LLMS_NOTE}\n\n## 1. Credit\n")
+
+    def test_a_page_that_cannot_be_converted_says_so(self):
+        with mock.patch.object(b, "markdown", side_effect=ValueError("x")), mock.patch("sys.stderr", io.StringIO()):
+            text = b.llms_text("<html></html>")
+        self.assertIn("couldn't be built", text)
+        self.assertTrue(text.startswith("# AI Bubble Watch\n"))
+
+    def test_the_page_tells_bots_where_the_markdown_is(self):
+        self.assertIn("http://gestaltschaft.com/bubble/llms.txt", b.LLMS_COMMENT)
+        self.assertNotIn("--", b.LLMS_COMMENT[4:-3])  # a comment can't contain two hyphens in a row
