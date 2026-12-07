@@ -961,5 +961,6 @@ class MarkdownPage(unittest.TestCase):
         self.assertTrue(text.startswith("# AI Bubble Watch\n"))
 
     def test_the_page_tells_bots_where_the_markdown_is(self):
-        self.assertIn("http://gestaltschaft.com/bubble/llms.txt", b.LLMS_COMMENT)
+        self.assertEqual(b.LLMS_COMMENT, "<!-- View the markdown version of this page with raw data at "
+                                         "https://gestaltschaft.com/bubble/llms.txt -->")
         self.assertNotIn("--", b.LLMS_COMMENT[4:-3])  # a comment can't contain two hyphens in a row

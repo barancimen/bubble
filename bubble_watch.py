@@ -51,7 +51,7 @@ PREVIEW = os.path.join(HERE, "dashboard-preview.html")  # what a --cached run wr
 LLMS_OUT = os.path.join(HERE, "llms.txt")  # the same page as Markdown, for language models
 LLMS_PREVIEW = os.path.join(HERE, "llms-preview.txt")
 PAGE_URL = "https://gestaltschaft.com/bubble"
-LLMS_URL = "http://gestaltschaft.com/bubble/llms.txt"  # where site/src/worker.js serves llms.txt
+LLMS_URL = "https://gestaltschaft.com/bubble/llms.txt"  # where site/src/worker.js serves llms.txt
 SEC_UA = os.environ.get("SEC_USER_AGENT", "bubble-watch admin@example.com")
 WEB_UA = "Mozilla/5.0 (X11; Linux x86_64)"
 
@@ -3001,8 +3001,7 @@ def glance():
 
 LLMS_NOTE = (f"This is the Markdown version of {PAGE_URL}. Each chart on that page is given here as tables of "
              "the values it draws.")
-LLMS_COMMENT = ("<!-- Bots and language models: this page is also available as Markdown, with the values behind "
-                f"every chart in tables, at {LLMS_URL} -->")
+LLMS_COMMENT = f"<!-- View the markdown version of this page with raw data at {LLMS_URL} -->"
 BREAK = "\0"  # stands for a <br> until a block's text is laid out
 
 
