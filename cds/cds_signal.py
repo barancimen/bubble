@@ -24,12 +24,11 @@ import json
 import math
 import os
 import random
-import re
 import statistics as st
 import urllib.error
 import urllib.request
 import zipfile
-from collections import Counter, namedtuple
+from collections import namedtuple
 from datetime import date, timedelta
 from html import escape as esc
 
@@ -166,8 +165,10 @@ def scan(today):
                 idx = {c: i for i, c in enumerate(header)}
                 if any(line.count('"') % 2 for line in lines):  # a quoted field spans lines
                     candidates = csv.reader(lines[1:])
-                else:  # parse only the lines that mention a name or an identifier (~1 in 100)
-                    candidates = csv.reader(l for l in lines[1:] if any(n in l.upper() for n in needles))
+                else:  # parse only the lines that mention a name or an identifier (~1 in 50)
+                    rest = lines[1:]
+                    candidates = csv.reader(l for l, upper in zip(rest, map(str.upper, rest))
+                                            if any(n in upper for n in needles))
                 found = []
                 for row in candidates:
                     ticker = _entity(row, idx)
@@ -177,9 +178,9 @@ def scan(today):
                 # same payment: a payment repeated across many lines is an index leg, not a price
                 # for this company's own credit.
                 pays = {r.get("Other payment amount") for _, r in found} - {"", None}
-                copies = Counter(re.findall("|".join(re.escape(f'"{p}"') for p in pays), text)) if pays else {}
+                copies = {p: text.count(f'"{p}"') for p in pays}
                 for ticker, r in found:
-                    r["index_leg"] = copies.get(f'"{r.get("Other payment amount")}"', 0) >= INDEX_LEG_COPIES
+                    r["index_leg"] = copies.get(r.get("Other payment amount"), 0) >= INDEX_LEG_COPIES
                     hits[ticker].append(r)
     return hits
 
