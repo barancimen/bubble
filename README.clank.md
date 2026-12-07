@@ -48,7 +48,7 @@ These are generated and not in git: `dashboard.html`, `llms.txt`, `dashboard-pre
 
 ## How it runs
 
-Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about five minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` does the same.
+Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about four minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` does the same.
 
 To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.com" python3 bubble_watch.py` and then `./site/publish.sh`.
 
@@ -92,9 +92,9 @@ For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Googl
 
 ## Checking a change
 
-Run `python3 -m unittest test_bubble_watch`, which takes about a second. The CDS tests, `cd cds && python3 -m unittest test_cds_signal`, take about a minute.
+Run `python3 -m unittest test_bubble_watch`, which takes about a second. The CDS tests, `cd cds && python3 -m unittest test_cds_signal`, take under a minute.
 
-Run `python3 bubble_watch.py --cached` to rebuild the page from the responses saved by the last full run. It writes `dashboard-preview.html` and `llms-preview.txt`, makes no network or model calls and takes a little over a minute. A source added since the last full run has no saved response, so its section shows an error until the next full run.
+Run `python3 bubble_watch.py --cached` to rebuild the page from the responses saved by the last full run. It writes `dashboard-preview.html` and `llms-preview.txt`, makes no network or model calls and takes under a minute. A source added since the last full run has no saved response, so its section shows an error until the next full run.
 
 The tests look for the phrases "There's a warning today", "There's no warning today" and "This needs checking by hand today". If you change that wording, change the tests too.
 
