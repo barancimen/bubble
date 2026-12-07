@@ -176,9 +176,11 @@ def load_json_store(path):
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as e:
-        if not CACHED:
+        if CACHED:
+            warn(f"{os.path.basename(path)} couldn't be read ({short_error(e)}), so this page is built without it")
+        else:
             os.replace(path, f"{path}.corrupt-{NOW:%Y%m%d%H%M}")
-        warn(f"{os.path.basename(path)} couldn't be read ({short_error(e)}); it was set aside and is being rebuilt")
+            warn(f"{os.path.basename(path)} couldn't be read ({short_error(e)}); it was set aside and is being rebuilt")
         return {}
 
 
@@ -996,7 +998,8 @@ def block_payback():
         "is there. Households won't pay that much, and businesses would only pay it out of wages they save, "
         "about a tenth of all the wages paid in rich countries.",
         True if short else (None if unknown or missing else False),
-        (f"{and_list(short)} added less revenue than its spending calls for." if short else "")
+        (f"{and_list(short)} added less revenue than {'its' if len(short) == 1 else 'their'} spending calls for."
+         if short else "")
         + (f" All {counted} together added ${added_sum / 1e9:,.0f}B against ${need_sum / 1e9:,.0f}B needed."
            if counted > 1 else "")
         + (f" {and_list(unknown)} hasn't filed two full years of consecutive quarters." if unknown else "")
@@ -1941,7 +1944,7 @@ def block_cds():
             spread = f"{bp(s.median):,.0f}bp"
             rec_lo, rec_hi = (by_rec.get(r) for r in cds_signal.RECOVERY_RANGE)
             rec = f"{pct_text(rec_lo)} to {pct_text(rec_hi)}" if rec_lo is not None and rec_hi is not None else "n/a"
-        rows.append([f"{esc(name)} ({ticker})", period, est, spread, rec, news_cell, f"{s.n} on {s.days} days"])
+        rows.append([f"{esc(name)} ({ticker})", period, est, spread, rec, news_cell, f"{s.n} on {s.days} day{'s' * (s.days != 1)}"])
     rec_lo, rec_hi = (f"{r:.0%}" for r in cds_signal.RECOVERY_RANGE)
     out += table(["Company", "Latest month", "Chance of default in five years, with 90% range",
                   "Five-year spread", f"At {rec_lo} to {rec_hi} recovery", "Latest level in the news", "Trades"], rows)
@@ -1958,7 +1961,7 @@ def block_cds():
         out += f'<p class="error">{esc(problem)}</p>'
     return out + (
         '<p class="muted">Sources: <a href="https://pddata.dtcc.com/ppd/secdashboard">DTCC\'s public swap '
-        "data</a>, the press reports linked on each chart, and Yahoo Finance. The estimate uses standard US "
+        "data</a>, the press reports marked on each chart, and Yahoo Finance. The estimate uses standard US "
         "dollar trades on each company's own debt with four and a half to five and a half years left, leaving "
         "out index trades, changes to existing trades and obvious misprints. DTCC doesn't say who paid a trade's "
         "up-front payment, so that's worked out from quoted spreads and from how prices move around coupon "
@@ -2419,14 +2422,14 @@ def headlines():
                 known[every[hid]["key"]]["story"] = sid
             for sid in set(assigned.values()):
                 stories[sid].setdefault("judged_size", sum(1 for x in assigned.values() if x == sid))
-            status += f" The model judged {len(assigned)} new ones."
+            status += f" The model judged {len(assigned)} new one{'s' * (len(assigned) != 1)}."
             if rejudged:
                 status += (f" It re-judged {rejudged} stor{'y' if rejudged == 1 else 'ies'} that had picked up "
                            f"{REJUDGE_MIN_NEW} or more new reports.")
             if len(assigned) < len(pending) + len(twins):
                 status += f" It skipped {len(pending) + len(twins) - len(assigned)}, which will be retried next run."
         except Exception as e:
-            status += f" {len(pending)} new ones couldn't be judged today ({short_error(e)})."
+            status += f" {len(pending)} new one{'s' * (len(pending) != 1)} couldn't be judged today ({short_error(e)})."
     else:
         status += " None were new."
     capped = {fid for fid in FEEDS if sum(1 for h in picked if h["feed"] == fid) < available[fid]}
@@ -2512,7 +2515,8 @@ def feed_block(fid):
         out += "<ul>" + "".join(map(story_item, rest[:VISIBLE_HEADLINES])) + "</ul>"
     more = rest[VISIBLE_HEADLINES:]
     if more:
-        out += (f"<details><summary>{len(more)} more stories, {sum(s['new'] for s in more)} of them new "
+        out += (f"<details><summary>{len(more)} more stor{'y' if len(more) == 1 else 'ies'}, "
+                f"{sum(s['new'] for s in more)} of them new "
                 "today</summary><ul>"
                 + "".join(map(story_item, more)) + "</ul></details>")
     detail = []
@@ -2527,9 +2531,9 @@ def feed_block(fid):
         detail.append(f"The model flagged nothing in the newest {n_headlines} of {feed['available']} headlines, "
                       "but older ones were dropped.")
     elif items and not unjudged:
-        detail.append(f"The model flagged nothing in {len(items)} stories.")
+        detail.append(f"The model flagged nothing in {len(items)} stor{'y' if len(items) == 1 else 'ies'}.")
     if unjudged:
-        detail.append(f"{len(unjudged)} headlines haven't been judged yet.")
+        detail.append(f"{len(unjudged)} headline{'s have' if len(unjudged) != 1 else ' has'}n't been judged yet.")
     if feed["error"] and not flagged:
         detail.append("Some searches failed, so stories may be missing.")
     crossed = True if linked else (None if flagged or unjudged or feed["error"] or feed["capped"] else False)

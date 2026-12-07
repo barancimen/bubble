@@ -653,7 +653,7 @@ class Payback(unittest.TestCase):
         page = self.page(0.5e9)  # $8B more
         self.assertIn("a warning today", page)
         self.assertIn('<span class="bad">0.70</span>', page)
-        self.assertIn("MSFT, GOOGL, AMZN, META and ORCL added less revenue than its spending calls for", page)
+        self.assertIn("MSFT, GOOGL, AMZN, META and ORCL added less revenue than their spending calls for", page)
 
     def test_one_company_down_is_checked_by_hand(self):
         page = self.page(1e9, missing=1652044)
@@ -873,7 +873,7 @@ class MarkdownPage(unittest.TestCase):
                                                    "title": f"Story {i} [Video]"} for i in (n, *more)],
                                     "verdict": "alert" if more else "ok", "reason": "A downgrade", "new": bool(more)}
         html = ("<ul>" + b.story_item(story(1, (2, 3))) + b.story_item(story(4)) + "</ul>"
-                "<details><summary>1 more stories, 0 of them new today</summary><ul>" + b.story_item(story(5))
+                "<details><summary>1 more story, 0 of them new today</summary><ul>" + b.story_item(story(5))
                 + "</ul></details>")
         self.assertEqual(self.md(html), (
             "- **ALERT** **NEW** 2026-12-01 · [Story 1 \\[Video\\]](https://n.test/1)\n"
@@ -882,7 +882,7 @@ class MarkdownPage(unittest.TestCase):
             "  - 2026-12-02 · [Story 2 \\[Video\\]](https://n.test/2)\n"
             "  - 2026-12-03 · [Story 3 \\[Video\\]](https://n.test/3)\n"
             "- 2026-12-04 · [Story 4 \\[Video\\]](https://n.test/4)\n\n"
-            "1 more stories, 0 of them new today\n\n"
+            "1 more story, 0 of them new today\n\n"
             "- 2026-12-05 · [Story 5 \\[Video\\]](https://n.test/5)\n"))
 
     def test_links_within_the_page_and_icon_links(self):
