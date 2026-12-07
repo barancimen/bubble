@@ -122,6 +122,27 @@ class CdsHeadlines(unittest.TestCase):
         self.assertTrue(b.is_bound("CoreWeave CDS Spreads Top 1,000bp", "1,000"))
         self.assertFalse(b.is_bound("CNBC reports Oracle CDS at 295 basis points", "295"))
 
+    def test_a_level_is_found_as_the_headline_writes_it(self):
+        self.assertEqual(b.written_number("Oracle's CDS widen to a record 384.87 basis points", 384.87), "384.87")
+        self.assertEqual(b.written_number("CoreWeave Spread Falls to 1,041.4 Basis Points", 1041.4), "1,041.4")
+        self.assertEqual(b.written_number("CoreWeave CDS closes at 1038bp, CNBC says", 1038.0), "1038")
+        self.assertEqual(b.written_number("CoreWeave CDS as low as 4.52 percentage points", 4.52 * 100), "4.52")
+        self.assertEqual(b.written_number("Oracle's 5-year CDS hits 500bp", 500.0), "500")
+        self.assertIsNone(b.written_number("Oracle CDS at 295 basis points", 300.0))
+
+    def test_stored_levels_keep_decimals_and_leave_out_thresholds(self):
+        stored = lambda title, bp: dict(ticker="ORCL", date="2026-12-04", title=title, url="https://n.test", bp=bp)
+        store = {"a": stored("Oracle’s five-year credit default swaps widen to a record 384.87 basis points - Crypto "
+                             "Briefing", 384.87),
+                 "b": stored("Oracle CDS Hits 371bp on AI Debt Load - FinanceFeeds", 371.0),
+                 "c": stored("Oracle CDS Spreads Top 1,000bp - TradingNEWS", 1000.0),
+                 "d": stored("Oracle CDS widens, analysts say - Outlet", 250.0),   # the number isn't in the headline
+                 "e": stored("Oracle CDS unchanged - Outlet", None)}
+        with mock.patch.object(b, "CACHED", True), mock.patch.object(b, "load_json_store", return_value=store):
+            levels = b.cds_news_levels()
+        self.assertEqual([(r["bp"], r["source"]) for r in levels["ORCL"]], [(384.87, "Crypto Briefing"), (371.0, "FinanceFeeds")])
+        self.assertEqual(levels["CRWV"], [])
+
 
 class Spreads(unittest.TestCase):
     def test_threshold_is_exact(self):

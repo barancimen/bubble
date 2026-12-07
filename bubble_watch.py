@@ -1706,6 +1706,17 @@ def is_bound(title, number):
     return i < 0 or bool(BOUND_WORDS.search(title[:i]))
 
 
+def written_number(title, bp):
+    """The number in a headline that states a level of bp basis points, as it is written there
+    ("384.87", "1,041.4", or "4.52" when the headline counts in percentage points), or None."""
+    numbers = [(text, float(text.replace(",", ""))) for text in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", title)]
+    for scale in (1, 100):  # basis points first, so that the 5 of "5-year" isn't read as 500bp
+        for text, value in numbers:
+            if abs(value * scale - bp) < 1e-6:
+                return text
+    return None
+
+
 def cds_news_levels():
     """{ticker: [dict(date, bp, source, url, title)]} from the headline store, after reading any new
     candidate headlines."""
@@ -1750,7 +1761,9 @@ def cds_news_levels():
         save_json_store(CDS_NEWS_STORE, store)
     out = {t: [] for t, _ in CDS_NAMES}
     for v in store.values():
-        if v.get("bp") and v["ticker"] in out and not is_bound(v["title"], f"{v['bp']:,.0f}"):
+        # Checked again on the way out, since older runs also stored thresholds as levels.
+        number = written_number(v["title"], v["bp"]) if v.get("bp") and v["ticker"] in out else None
+        if number and not is_bound(v["title"], number):
             title = v["title"]
             source = title.rsplit(" - ", 1)[1] if " - " in title else "news"
             out[v["ticker"]].append(dict(date=date.fromisoformat(v["date"]), bp=v["bp"], source=source,
