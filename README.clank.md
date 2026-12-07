@@ -37,6 +37,7 @@ None of these needs an API key except DeepSeek, which reads its key from `DEEPSE
 | `cds/cds_signal.py` | Prices DTCC credit default swap trades into default probabilities and draws the CDS charts. |
 | `cds/test_cds_signal.py` | Tests for the CDS code. |
 | `cds/CDS_VALIDATION.md` | How the CDS estimate is built and checked against published levels. |
+| `cds/README.clank.md` | Notes for agents on the files in `cds/`, with a worked CoreWeave example. |
 | `cds/published_levels.csv` | CDS levels reported in the press, used to check the estimate. |
 | `cds/cds_check.py`, `cds/pd.py`, `cds/pd_history.py`, `cds/common.py` | Command-line tools for checking CDS numbers. |
 | `cds/cds.py` | An older standalone DTCC downloader that needs pandas and requests. The page doesn't use it. |
