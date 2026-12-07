@@ -40,14 +40,14 @@ None of these needs an API key except DeepSeek, which reads its key from `DEEPSE
 | `cds/published_levels.csv` | CDS levels reported in the press, used to check the estimate. |
 | `cds/cds_check.py`, `cds/pd.py`, `cds/pd_history.py`, `cds/common.py` | Command-line tools for checking CDS numbers. |
 | `cds/cds.py` | An older standalone DTCC downloader that needs pandas and requests. The page doesn't use it. |
-| `serve_dashboard.py` | A small server for the page on port 8080. Its systemd service, `bubble-dashboard`, is installed but disabled. |
+| `serve_dashboard.py` | A small server on port 8080 for the page, at `/`, and its Markdown version, at `/llms.txt`. Its systemd service, `bubble-dashboard`, is installed but disabled. |
 | `site/` | The Cloudflare Worker that serves the page and `llms.txt`. `publish.sh` copies `dashboard.html` and `llms.txt` into it and deploys with wrangler. |
 
 These are generated and not in git: `dashboard.html`, `llms.txt`, `dashboard-preview.html`, `llms-preview.txt`, `data/`, `cds/dtcc_cache/`, `site/public/` and `site/node_modules/`.
 
 ## How it runs
 
-Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about five minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` doesn't serve `llms.txt`.
+Cron runs `bubble_watch.py` at 03:00 and 15:00 UTC and then `site/publish.sh`, with output appended to `data/run.log`. A full run takes about five minutes. `site/publish.sh` reads a Cloudflare token from `~/.cloudflare-token`. The Worker shows a red banner on the page, and a bold line under the title of `llms.txt`, if they are more than 30 hours old. `serve_dashboard.py` does the same.
 
 To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.com" python3 bubble_watch.py` and then `./site/publish.sh`.
 
