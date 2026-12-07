@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 import urllib.error
-from datetime import date, timedelta
+import urllib.parse
+from contextlib import ExitStack
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 import bubble_watch as b
@@ -430,6 +432,84 @@ class RateLimit(unittest.TestCase):
     def test_google_news_requests_are_spaced(self):
         self.assertEqual(self.download([self.NEWS, self.NEWS], [b"one", b"two"]), [b.NEWS_PAUSE])
         self.assertEqual(self.download(["https://example.com/a", "https://example.com/b"], [b"1", b"2"]), [])
+
+
+class OldSavedResponses(unittest.TestCase):
+    """tidy_caches deletes only the saved responses that no later run can read."""
+    NOW = datetime(2026, 12, 7, 15, 0, tzinfo=timezone.utc)
+    SLICE = ("https://news.google.com/rss/search?q="
+             + urllib.parse.quote("OpenAI (funding OR revenue) after:2026-11-28 before:2026-12-03") + "&hl=en-US&gl=US&ceid=US:en")
+    ROLLING = "https://news.google.com/rss/search?q=" + urllib.parse.quote("OpenAI (funding OR revenue) when:30d")
+    FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"
+
+    def tidy(self, cached=False, saved=("this-run",), remove=None):
+        """What is left in (HTTP_CACHE, LAST_GOOD) after tidy_caches, in a run that saved the files named."""
+        with ExitStack() as stack:
+            cache, good = (stack.enter_context(tempfile.TemporaryDirectory()) for _ in range(2))
+            for name, value in dict(HTTP_CACHE=cache, LAST_GOOD=good, FETCHED_AT=os.path.join(cache, "fetched_at"),
+                                    CACHED=cached, NOW=self.NOW, TODAY=self.NOW.date(),
+                                    SAVED={os.path.join(cache, n) for n in saved}).items():
+                stack.enter_context(mock.patch.object(b, name, value))
+            if remove:
+                stack.enter_context(mock.patch.object(b.os, "remove", side_effect=remove))
+
+            def put(folder, name, text="x", minutes=-60):  # written an hour before this run began, unless said
+                path = os.path.join(folder, name)
+                with open(path, "w") as f:
+                    f.write(text)
+                when = self.NOW.timestamp() + minutes * 60
+                os.utime(path, (when, when))
+
+            def copy(name, url, saved, **kw):
+                put(good, name, **kw)
+                put(good, name + ".json", b.json.dumps(dict(url=url, saved=saved)), **kw)
+
+            for name in ("fetched_at", "this-run", "earlier-run", "earlier-run.tmp"):
+                put(cache, name)
+            put(cache, "another-run", minutes=1)  # a run that overlaps this one is writing it
+            os.mkdir(os.path.join(cache, "folder"))
+            copy("slice-yesterday", self.SLICE, "2026-12-06 23:59")
+            copy("slice-today", self.SLICE, "2026-12-07 03:00")
+            copy("rolling-search", self.ROLLING, "2026-10-30 15:00")
+            copy("fred", self.FRED, "2026-10-30 15:00")
+            copy("no-date", self.SLICE, "")
+            put(good, "unreadable-note")
+            put(good, "unreadable-note.json", "{")
+            put(good, "slice-without-its-copy.json", b.json.dumps(dict(url=self.SLICE, saved="2026-12-01 15:00")))
+            b.tidy_caches()
+            return sorted(os.listdir(cache)), sorted(n for n in os.listdir(good) if not n.endswith(".json")), \
+                sorted(n for n in os.listdir(good) if n.endswith(".json"))
+
+    EVERYTHING = (["another-run", "earlier-run", "earlier-run.tmp", "fetched_at", "folder", "this-run"],
+                  ["fred", "no-date", "rolling-search", "slice-today", "slice-yesterday", "unreadable-note"],
+                  ["fred.json", "no-date.json", "rolling-search.json", "slice-today.json",
+                   "slice-without-its-copy.json", "slice-yesterday.json", "unreadable-note.json"])
+
+    def test_a_full_run_deletes_what_no_later_run_can_read(self):
+        cache, copies, notes = self.tidy()
+        self.assertEqual(cache, ["another-run", "fetched_at", "folder", "this-run"])
+        self.assertEqual(copies, ["fred", "no-date", "rolling-search", "slice-today", "unreadable-note"])
+        self.assertEqual(notes, ["fred.json", "no-date.json", "rolling-search.json", "slice-today.json",
+                                 "unreadable-note.json"])
+
+    def test_a_cached_run_deletes_nothing(self):
+        self.assertEqual(self.tidy(cached=True), self.EVERYTHING)
+
+    def test_a_run_that_saved_nothing_deletes_nothing(self):
+        self.assertEqual(self.tidy(saved=()), self.EVERYTHING)
+
+    def test_a_failure_is_logged_and_the_run_goes_on(self):
+        with mock.patch("sys.stderr", io.StringIO()) as err:
+            self.assertEqual(self.tidy(remove=PermissionError("no")), self.EVERYTHING)
+        self.assertIn("ERROR while deleting old saved responses", err.getvalue())
+
+    def test_a_download_is_recorded_as_saved_by_this_run(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "HTTP_CACHE", tmp), \
+                mock.patch.object(b, "CACHED", False), mock.patch.object(b, "SAVED", set()), \
+                mock.patch.object(b.urllib.request, "urlopen", return_value=io.BytesIO(b"body")):
+            b._download(self.FRED, None, 1)
+            self.assertEqual(b.SAVED, {b._cache_path(self.FRED)})
+            self.assertEqual(os.listdir(tmp), [os.path.basename(b._cache_path(self.FRED))])
 
 
 class LastGood(unittest.TestCase):

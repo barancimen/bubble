@@ -133,6 +133,7 @@ CACHED = "--cached" in sys.argv[1:]
 HTTP_CACHE = os.path.join(HERE, "data", "http_cache")
 LAST_GOOD = os.path.join(HERE, "data", "last_good")  # the newest response that passed its checks, per URL
 FETCHED_AT = os.path.join(HTTP_CACHE, "fetched_at")
+SAVED = set()  # the files in HTTP_CACHE that this run wrote
 
 
 def _run_clock():
@@ -250,6 +251,7 @@ def _download(url, ua, tries):
     with open(tmp, "wb") as f:
         f.write(body)
     os.replace(tmp, _cache_path(url))
+    SAVED.add(_cache_path(url))
     return body
 
 
@@ -299,6 +301,51 @@ def fetch(url, ua=WEB_UA, tries=3, check=None):
     FALLBACKS.append(note)
     warn(note)
     return saved_body
+
+
+DATED_SEARCH = re.compile(r"\bafter:\d{4}-\d{2}-\d{2} before:\d{4}-\d{2}-\d{2}")  # a date slice, as search() writes it
+
+
+def unused_copies():
+    """The saved responses that no later run can read, as paths.
+    In HTTP_CACHE they are the files this run didn't write, because a --cached run replays only the
+    last full run. In LAST_GOOD they are the date slices of Google News searches that an earlier
+    day's run saved: a slice's address holds dates counted from the day of its run (see search), so
+    no run on a later day asks for it. Every other saved copy is kept, since its address may be
+    asked for again. So is any file changed since this run began, which another run may be writing."""
+    began = NOW.timestamp()
+    old = lambda path: os.path.isfile(path) and os.path.getmtime(path) < began
+    paths = [os.path.join(HTTP_CACHE, name) for name in sorted(os.listdir(HTTP_CACHE))]
+    out = [p for p in paths if p != FETCHED_AT and p not in SAVED and old(p)]
+    for name in sorted(os.listdir(LAST_GOOD)) if os.path.isdir(LAST_GOOD) else []:
+        if not name.endswith(".json"):
+            continue
+        note = os.path.join(LAST_GOOD, name)
+        try:
+            with open(note) as f:
+                saved = json.load(f)
+            url = urllib.parse.urlsplit(saved["url"])
+            query = urllib.parse.parse_qs(url.query).get("q", [""])[0]
+            slice_of_an_earlier_day = (url.hostname == "news.google.com" and DATED_SEARCH.search(query) is not None
+                                       and date.fromisoformat(saved["saved"][:10]) < TODAY)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # a note that can't be read says nothing about its copy, so the copy stays
+        if slice_of_an_earlier_day:
+            out += [p for p in (note[:-len(".json")], note) if old(p)]
+    return out
+
+
+def tidy_caches():
+    """Deletes unused_copies() once a full run has written the page. A --cached run deletes nothing,
+    and neither does a run that saved no response at all. A failure here is logged, never raised:
+    the page is already written."""
+    if CACHED or not SAVED:
+        return
+    try:
+        for path in unused_copies():
+            os.remove(path)
+    except Exception as e:
+        print(f"ERROR while deleting old saved responses: {e!r}", file=sys.stderr)
 
 
 def not_data(url, body):
@@ -3251,6 +3298,7 @@ def main():
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(path + ".tmp", path)
+    tidy_caches()
     print(f"Wrote {out} and {llms}" + (f" with {len(WARNINGS)} warning(s)" if WARNINGS else ""))
 
 
