@@ -191,6 +191,25 @@ def _cache_path(url):
     return os.path.join(HTTP_CACHE, hashlib.sha256(url.encode()).hexdigest())
 
 
+NEWS_PAUSE = 3          # seconds between Google News requests, which refuses quick bursts with HTTP 429
+RATE_LIMIT_WAIT = 60    # seconds to wait after a 429 that doesn't say how long (Retry-After)
+RATE_LIMIT_MAX = 300    # never wait longer than this, so a run can't hang
+_last_news = [0.0]      # time.monotonic() of the last Google News request
+
+
+def retry_after(e):
+    """Seconds a 429 response asks the client to wait before trying again."""
+    value = (e.headers or {}).get("Retry-After") or ""
+    try:
+        wait = float(value)
+    except ValueError:
+        try:  # it can also be an HTTP date
+            wait = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            wait = RATE_LIMIT_WAIT
+    return min(max(wait, 1), RATE_LIMIT_MAX)
+
+
 def _download(url, ua, tries):
     """The response from the network (saved for --cached runs), or in a --cached run the saved one."""
     if CACHED:
@@ -200,7 +219,11 @@ def _download(url, ua, tries):
         except OSError:
             raise RuntimeError(f"not saved by the last full run: {url}") from None
     req = urllib.request.Request(url, headers={"User-Agent": ua} if ua else {})
+    news = urllib.parse.urlsplit(url).hostname == "news.google.com"
     for attempt in range(tries):
+        if news:
+            time.sleep(max(0, _last_news[0] + NEWS_PAUSE - time.monotonic()))
+            _last_news[0] = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 body = r.read()
@@ -208,7 +231,7 @@ def _download(url, ua, tries):
         except urllib.error.HTTPError as e:
             if e.code == 404 or attempt == tries - 1:
                 raise
-            time.sleep(5)
+            time.sleep(retry_after(e) if e.code == 429 else 5)
         except OSError:  # covers URLError and timeouts
             if attempt == tries - 1:
                 raise

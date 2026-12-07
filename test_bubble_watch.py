@@ -1,8 +1,10 @@
 """Tests for bubble_watch.py (LIMRA checks, spreads, weak borrowers, Oracle prepayments, stores). Run with: python3 -m unittest test_bubble_watch"""
+import io
 import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from datetime import date, timedelta
 from unittest import mock
 
@@ -372,6 +374,42 @@ class OneSourceDown(unittest.TestCase):
         with mock.patch.object(b, "_download", return_value=b"<html><title>Site Maintenance</title></html>"):
             with self.assertRaisesRegex(RuntimeError, "data.sec.gov sent a web page instead of data .Site Maintenance."):
                 b.sec_concept(1, "X")
+
+
+class RateLimit(unittest.TestCase):
+    NEWS = "https://news.google.com/rss/search?q=x"
+
+    def download(self, urls, responses):
+        """_download of each URL with urlopen answering from responses; returns the seconds it slept."""
+        def urlopen(req, timeout):
+            r = responses.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            return io.BytesIO(r)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "HTTP_CACHE", tmp), \
+                mock.patch.object(b, "CACHED", False), mock.patch.object(b.time, "sleep") as sleep, \
+                mock.patch.object(b.time, "monotonic", return_value=1000.0), \
+                mock.patch.object(b.urllib.request, "urlopen", side_effect=urlopen):
+            b._last_news[0] = 0.0
+            for url in urls:
+                b._download(url, None, 3)
+        return [c.args[0] for c in sleep.call_args_list if c.args[0]]
+
+    def too_many(self, after=None):
+        return urllib.error.HTTPError("u", 429, "Too Many Requests", {"Retry-After": after} if after else {}, None)
+
+    def test_waits_as_long_as_asked(self):
+        self.assertEqual(self.download(["https://example.com/a"], [self.too_many("7"), b"ok"]), [7])
+
+    def test_waits_a_minute_when_not_told(self):
+        self.assertEqual(self.download(["https://example.com/a"], [self.too_many(), b"ok"]), [b.RATE_LIMIT_WAIT])
+
+    def test_never_waits_too_long(self):
+        self.assertEqual(self.download(["https://example.com/a"], [self.too_many("86400"), b"ok"]), [b.RATE_LIMIT_MAX])
+
+    def test_google_news_requests_are_spaced(self):
+        self.assertEqual(self.download([self.NEWS, self.NEWS], [b"one", b"two"]), [b.NEWS_PAUSE])
+        self.assertEqual(self.download(["https://example.com/a", "https://example.com/b"], [b"1", b"2"]), [])
 
 
 class LastGood(unittest.TestCase):
