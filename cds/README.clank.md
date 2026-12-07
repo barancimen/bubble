@@ -3,7 +3,7 @@
 This file is for agents working on the code in this folder. `../README.clank.md` covers the rest of the repo.
 
 Each ticker has its own folder (`crwv/`, `orcl/`) holding `trades.csv` (DTCC public CDS prints) and `spreads.png`.
-Both `trades.csv` files were last pulled on 2026-10-16.
+Both `trades.csv` files end on 2026-10-16.
 Raw DTCC daily files are cached once in `dtcc_cache/` and shared across tickers.
 
 ```
