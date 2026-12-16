@@ -746,6 +746,11 @@ class HardDrives(unittest.TestCase):
     def test_a_missing_quarter_needs_checking(self):
         self.assertIsNone(self.page((35, 37, 41, 43, 45), (40, 42, 46, 48, 50), self.ENDS[:2] + self.ENDS[3:])[1])
 
+    def test_the_history_counts_the_quarters_past_the_line(self):
+        quarters = {e: (4e9, m, None) for e, m in zip(self.ENDS, (35, 37, 39, 41, 38, 42))}
+        self.assertEqual(b.margin_history("Seagate", quarters), " Seagate was past the line in 1 of the 2 quarters from July 2026 "
+                         "to October 2026, most recently in July 2026.")
+
     def test_western_digital_starts_after_the_split(self):
         ends = ["2024-12-27", "2025-03-28"]
         facts = lambda cik, name: [{"start": (date.fromisoformat(e) - timedelta(days=90)).isoformat(), "end": e, "val": 1e9,

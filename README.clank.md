@@ -113,6 +113,6 @@ The owner wants every word on the page in plain, natural English and as short as
 
 ## Known gaps
 
-The page doesn't cover private credit prices, the exit clauses in individual deals, or commitments that only appear in the text of filings. It also lacks what OpenAI and Anthropic earn and spend on computing power. Anthropic filed an S-1 in October 2026 under CIK 2130357, but its financial statements aren't tagged for machines yet. Once it files quarterly reports, `sec_concept` can read them as it does for the other companies.
+The page doesn't cover private credit prices, the exit clauses in individual deals, or commitments that only appear in the text of filings. It also lacks what OpenAI and Anthropic earn and spend on computing power. Anthropic filed an S-1 in October 2026 under CIK 2130357, but its financial statements aren't tagged for machines yet. Once it files quarterly reports, `sec_concept` can read them as it does for the other companies. Toshiba, the third hard drive maker, doesn't file with the SEC, so only the news feed covers it.
 
 The cron line still uses a placeholder contact for `SEC_USER_AGENT`.

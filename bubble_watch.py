@@ -1429,9 +1429,30 @@ def drive_maker(cik, first):
     return {e: (v, (1 - cost[e] / v) * 100, stock.get(e)) for e, v in rev.items() if e >= first and e in cost}
 
 
+def margin_drop(quarters, i):
+    """Points by which the i-th quarter's gross margin is below its best of the four quarters before
+    (negative when it's above); None when those four aren't all there."""
+    ends = list(quarters)
+    before = ends[max(i - 4, 0):i]
+    if len(before) < 4 or not consecutive(before + [ends[i]]):
+        return None
+    return max(quarters[e][1] for e in before) - quarters[ends[i]][1]
+
+
+def margin_history(name, quarters):
+    """Sentences on how often a drive maker has been past the warning line."""
+    ends = list(quarters)
+    drops = {e: d for i, e in enumerate(ends) if (d := margin_drop(quarters, i)) is not None}
+    past = [e for e in drops if drops[e] >= HDD_MARGIN_DROP_PTS]
+    if not past:
+        return ""
+    return (f" {name} was past the line in {len(past)} of the {len(drops)} quarters from {date.fromisoformat(min(drops)):%B %Y} "
+            f"to {date.fromisoformat(max(drops)):%B %Y}, most recently in {date.fromisoformat(past[-1]):%B %Y}.")
+
+
 def block_hard_drives():
     """Whether hard drives are still scarce, from what their makers earn on them."""
-    rows, history, crossed, unknown, missing, margins, below, notes = [], [], [], [], [], [], [], ""
+    rows, history, crossed, unknown, missing, margins, below, notes, past = [], [], [], [], [], [], [], "", ""
     for (name, *_), quarters, err in per_item(HDD_MAKERS, lambda it: f"{it[0]}'s revenue and costs",
                                               lambda it: drive_maker(it[1], it[2])):
         if err or not quarters:
@@ -1439,24 +1460,25 @@ def block_hard_drives():
             rows.append([name, not_available(err)] + ["n/a"] * 4)
             continue
         ends = list(quarters)
-        last, before = ends[-1], ends[-5:-1]
+        last = ends[-1]
         revenue, margin, _ = quarters[last]
+        drop = margin_drop(quarters, len(ends) - 1)
+        past += margin_history(name, quarters)
         yoy = lambda e: pct((quarters[e][0] / prior - 1) * 100
                             if (prior := year_earlier({x: q[0] for x, q in quarters.items()}, e)) else None, True)
-        best = max(quarters[e][1] for e in before) if len(before) == 4 and consecutive(before + [last]) else None
-        low = best is not None and best - margin >= HDD_MARGIN_DROP_PTS
-        if best is None:
+        low = drop is not None and drop >= HDD_MARGIN_DROP_PTS
+        if drop is None:
             unknown.append(name)
         else:
             if low:
                 crossed.append(name)
             margins.append(f"{margin:.1f}% at {name}")
-            if margin < best:
-                below.append(f" {name}'s is {best - margin:.1f} points below its best of the four quarters before.")
+            if drop > 0:
+                below.append(f" {name}'s is {drop:.1f} points below its best of the four quarters before.")
         notes += stale(last, f"{name}'s revenue")
         shown = f"{margin:.1f}%"
         rows.append([name, esc(last), f"${revenue / 1e9:.2f}B", yoy(last), f'<span class="bad">{shown}</span>' if low else shown,
-                     f"{best:.1f}%" if best is not None else "n/a"])
+                     f"{margin + drop:.1f}%" if drop is not None else "n/a"])
         for e in ends[-HISTORY_QUARTERS:]:
             v, m, stock = quarters[e]
             history.append([name, e, f"{v / 1e9:.2f}", yoy(e), f"{m:.1f}%", f"{stock / 1e9:.2f}" if stock else ""])
@@ -1474,15 +1496,15 @@ def block_hard_drives():
         "four quarters before")
     out += background(
         'In December 2026 <a href="https://www.techpowerup.com/355785/seagate-sold-out-its-2027-hdd-production-sees-room-for-'
-        'higher-prices">Seagate said</a> it had already sold everything it will make in 2027 and could raise prices further. '
+        'higher-prices">the press reported</a> that Seagate had sold out its 2027 production of hard drives for data centers '
+        "and saw room to raise prices further. "
         "If AI spending slows, orders for drives should slow too. Being sold out isn't a figure the companies file, so this "
         "section follows their margins, and the section on hard drive news looks for reports of orders or prices being cut.",
         "Gross margin is the share of revenue left after the cost of making the drives. It's worked out here from the revenue "
         "and cost of sales in SEC filings, so it can differ slightly from the adjusted figure in the companies' press releases.",
         "In the last slump Seagate crossed this line in the quarter to April 1, 2022, and its quarterly revenue nearly halved "
-        "by September 2023. Hard drives have always gone through booms and slumps, though. Seagate was past the line in 30 of "
-        "the 65 quarters from late 2010 to October 2026, so a warning here means more when other sections show one too. A plain "
-        "fall in revenue isn't used because revenue often dips in the quarter to March.",
+        "by September 2023. Hard drives have always gone through booms and slumps, though. A warning here means more "
+        f"when other sections show one too.{past}",
         "These figures cover all the drives the companies sell, not only those for data centers. Western Digital's start in March "
         "2025 because it split off its flash memory business, Sandisk, that February. Toshiba, the third maker, doesn't file "
         "with the SEC.",
@@ -2514,8 +2536,7 @@ HEADLINE_FEEDS = [
      "a customer cancelling, cutting or delaying orders or supply agreements for data center hard drives; or Seagate, Western "
      "Digital or Toshiba reporting unsold or idle capacity, cutting prices to data center customers, or lowering its forecast "
      "because demand is weaker (not reports that drives are sold out or that prices are rising, and not shop discounts)",
-     "This looks for cancelled orders, price cuts or unsold drives, which would mean the makers no longer sell out far "
-     "ahead.",
+     "Cancelled orders, price cuts or unsold drives would mean the makers no longer sell out far ahead.",
      "The searches also find reports that drives are still sold out, which aren't flagged but show how far ahead the makers "
      "say they've sold."),
     ("H", "News of lenders pulling back from data centers",
