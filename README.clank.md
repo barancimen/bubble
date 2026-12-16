@@ -15,7 +15,7 @@ The signals come mostly from three sources. The first is Ares's Fall 2026 newsle
 | Corporate bond spreads | FRED | `block_spreads` |
 | Default risk from credit default swaps, charted for CoreWeave, Oracle and Nvidia | DTCC swap trades, via `cds/cds_signal.py`, with share prices from Yahoo Finance and levels reported in the press | `block_cds` |
 | Market-implied ratings of ten AI companies | DTCC swap trades, with agency ratings and a ratings grid from Groundbreaker | `block_cds_ratings` |
-| Share prices of heavily indebted AI companies, with QQQ and two data center landlords | Yahoo Finance | `block_weak_borrowers` |
+| Share prices of every listed company the other sections cover, with QQQ | Yahoo Finance | `block_share_prices` |
 | Big tech's capital spending and free cash flow | SEC EDGAR | `block_hyperscalers` |
 | Revenue against capital spending | SEC EDGAR | `block_payback` |
 | Nvidia's revenue and receivables | SEC EDGAR | `block_nvidia` |
@@ -24,7 +24,6 @@ The signals come mostly from three sources. The first is Ares's Fall 2026 newsle
 | Commitments not on the balance sheet | SEC EDGAR | `block_commitments` |
 | GPU rental prices, on demand, spot and reserved | GetDeploying CSV files | `block_gpu_prices` |
 | Hard drive makers' margins, from Seagate and Western Digital | SEC EDGAR | `block_hard_drives` |
-| Share prices of Anthropic and of chip, memory and hard drive makers | Yahoo Finance | `block_hardware_shares` |
 | Investment in computers and software as a share of GDP | FRED | `block_buildout` |
 | US businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
 | AI use by country, for people and for businesses | Microsoft's AI Diffusion files on GitHub, and the OECD | `block_ai_countries` |

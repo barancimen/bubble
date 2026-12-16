@@ -178,11 +178,11 @@ class WeakBorrowers(unittest.TestCase):
             end = 99.0 if ticker in ("QQQ", "ORCL") else 70.0
             return [(str(date(2026, 1, 1) + timedelta(days=i)), start if i < 60 else end) for i in range(80)]
         with mock.patch.object(b, "yahoo_closes", side_effect=closes):
-            self.assertIn("a warning today", b.block_weak_borrowers())
+            self.assertIn("a warning today", b.block_share_prices())
         def calm(ticker, span="1y"):
             return [(str(date(2026, 1, 1) + timedelta(days=i)), 100.0) for i in range(80)]
         with mock.patch.object(b, "yahoo_closes", side_effect=calm):
-            self.assertIn("no warning today", b.block_weak_borrowers())
+            self.assertEqual(b.block_share_prices().count("no warning today"), 4)
 
 
 class OraclePrepayments(unittest.TestCase):
@@ -373,10 +373,10 @@ class OneSourceDown(unittest.TestCase):
                 raise RuntimeError("Yahoo timeout")
             return [(str(date(2026, 1, 1) + timedelta(days=i)), 100.0) for i in range(80)]
         with mock.patch.object(b, "yahoo_closes", side_effect=closes):
-            page = b.block_weak_borrowers()
+            page = b.block_share_prices()
         self.assertIn("checking by hand today", page)
         self.assertIn("Yahoo timeout", page)
-        self.assertIn("<td>CRWV</td>", page)
+        self.assertIn("<td>CoreWeave (CRWV)</td>", page)
 
     def test_gpu_prices(self):
         weeks = [((b.GPU_START + timedelta(weeks=i)).isoformat(), 2.0, 10) for i in range(30)]
@@ -392,7 +392,7 @@ class OneSourceDown(unittest.TestCase):
     def test_every_source_down_fails_the_signal(self):
         with mock.patch.object(b, "yahoo_closes", side_effect=RuntimeError("down")):
             with self.assertRaises(RuntimeError):
-                b.block_weak_borrowers()
+                b.block_share_prices()
 
     def test_web_page_instead_of_json(self):
         with mock.patch.object(b, "_download", return_value=b"<html><title>Site Maintenance</title></html>"):
@@ -549,7 +549,7 @@ class LastGood(unittest.TestCase):
             return [(str(date(2026, 1, 1) + timedelta(days=i)), 100.0 if i < 60 else 70.0) for i in range(n)]
         page = None
         with mock.patch.object(b, "yahoo_closes", side_effect=closes):
-            page = b.block_weak_borrowers()
+            page = b.block_share_prices()
         self.assertIn("close of 2026-03-20", page)
         self.assertIn("checking by hand today", page)
 
@@ -707,6 +707,64 @@ class Adoption(unittest.TestCase):
                 b.btos()  # nothing saved to fall back on
 
 
+class SharePrices(unittest.TestCase):
+    """The table. The warnings under it are tested in WeakBorrowers, Landlords and HardwareShares."""
+    DAYS = [(date(2026, 12, 14) - timedelta(days=n)).isoformat() for n in range(80)][::-1]
+
+    def build(self, ends={}, down=(), short=()):
+        def closes(ticker):
+            if ticker in down:
+                raise RuntimeError("down")
+            days = self.DAYS[:-1] if ticker in short else self.DAYS
+            return [(d, 100.0 if i < 60 else ends.get(ticker, 95.0)) for i, d in enumerate(days)]
+        with mock.patch.object(b, "yahoo_closes", closes), mock.patch.object(b, "STATUS", []) as status, \
+                mock.patch.object(b, "SECTION", [("Share prices", "share-prices")]), mock.patch.object(b, "WARNINGS", []), \
+                mock.patch.object(b, "TODAY", date(2026, 12, 16)), mock.patch("sys.stderr", io.StringIO()):
+            page = b.page_version(b.block_share_prices())
+        return page, [s[2] for s in status]
+
+    def names(self, page):
+        return re.findall(r"<tr><td>(.*?)</td>", page)
+
+    def test_the_furthest_below_its_high_comes_first(self):
+        page, _ = self.build({"AMZN": 40.0, "SPCX": 70.0, "QQQ": 110.0}, down=("IREN",))
+        names = self.names(page)
+        self.assertEqual(names[:2] + names[-2:], ["Amazon (AMZN)", "SpaceX (SPCX)", "Nasdaq-100 (QQQ)", "IREN"])
+        self.assertEqual((len(names), len(set(names))), (27, 27))
+
+    def test_shares_that_are_only_shown_change_no_warning(self):
+        shown = [t for t, _ in b.OTHER_SHARES]
+        calm = self.build()[1]
+        self.assertEqual(calm, [False] * 4)
+        self.assertEqual(self.build(down=shown)[1], calm)
+        self.assertEqual(self.build({t: 1.0 for t in shown})[1], calm)
+
+    def test_the_indebted_companies_only_need_the_same_day_as_each_other(self):
+        compared = [t for t, _ in b.WEAK_BORROWERS + b.LANDLORDS] + ["QQQ"]
+        self.assertEqual(self.build(short=compared)[1], [False] * 4)  # a day behind the others, together
+        self.assertEqual(self.build(short=("QQQ",))[1], [None, None, False, False])
+
+    def test_a_short_history_is_pointed_out(self):
+        self.assertIn("The 52-week high only goes back to September 2026 for SpaceX and September 2026 for Anthropic, when "
+                      "trading began.", self.build()[0])
+
+    def test_falls_are_red_and_rises_are_green(self):
+        def rgb(v):
+            return [int(b.move_cell(v)[1][-7 + i:][:2], 16) for i in (0, 2, 4)]
+        for a, z in ((-1, -20), (-20, -70)):
+            self.assertGreater(rgb(a)[1], rgb(z)[1])  # the bigger fall is the darker red
+            self.assertGreater(rgb(-a)[0], rgb(-z)[0])
+        self.assertGreater(rgb(-5)[0], rgb(-5)[1])
+        self.assertGreater(rgb(5)[1], rgb(5)[0])
+        self.assertEqual(rgb(-80), rgb(-99))
+        self.assertEqual((b.move_cell(None), b.move_cell(0.04)), ("n/a", "+0.0%"))
+
+    def test_a_shaded_cell_is_still_a_number_and_plain_in_markdown(self):
+        table = b.table(["Company", "1 month"], [["Nvidia", b.move_cell(-25.6)], ["AMD", b.move_cell(3)]])
+        self.assertIn('data-n="2"', table)
+        self.assertIn("| Nvidia | -25.6% |\n| AMD | +3.0% |", b.markdown(table))
+
+
 class HardwareShares(unittest.TestCase):
     def build(self, anthropic=(97, 80, 120), fall=10, down=(), late=()):
         days = [(date(2026, 12, 14) - timedelta(days=n)).isoformat() for n in range(70)][::-1]
@@ -721,8 +779,8 @@ class HardwareShares(unittest.TestCase):
         with mock.patch.object(b, "yahoo_closes", closes), mock.patch.object(b, "STATUS", []) as status, \
                 mock.patch.object(b, "SECTION", [("Shares", "shares")]), mock.patch.object(b, "WARNINGS", []), \
                 mock.patch("sys.stderr", io.StringIO()):
-            page = b.page_version(b.block_hardware_shares())
-        return page, [s[2] for s in status]
+            page = b.page_version(b.block_share_prices())
+        return page, [s[2] for s in status][2:]
 
     def test_past_closes_below_the_ipo_price_are_counted(self):
         with mock.patch.object(b, "page_version", b.llms_version):
@@ -731,7 +789,7 @@ class HardwareShares(unittest.TestCase):
     def test_a_calm_month(self):
         page, crossed = self.build()
         self.assertEqual(crossed, [False, False])
-        self.assertIn("<td>Anthropic (ANT)</td><td>$120.00</td><td>n/a</td><td>n/a</td>", page)
+        self.assertIn("<td>Anthropic (ANT)</td><td>$120.00</td><td>+0.0%</td><td>n/a</td><td>n/a</td>", page)
         self.assertIn("Anthropic closed at $120.00 on Dec 14, 2026, 44.6% above its IPO price of $83.", page)
         self.assertIn("the 11 hardware makers fell 10.0% on average, and 11 of them fell.", page)
         self.assertIn("<td>Samsung</td><td>₩90</td>", page)
@@ -952,10 +1010,10 @@ class NvidiaFinancing(unittest.TestCase):
 class Landlords(unittest.TestCase):
     def page(self, six, landlords):
         def closes(ticker, span="1y"):
-            end = landlords if ticker in dict(b.LANDLORDS) else 99.0 if ticker in ("QQQ", "ORCL") else six
+            end = landlords if ticker in dict(b.LANDLORDS) else six if ticker in dict(b.WEAK_BORROWERS) else 99.0
             return [(str(date(2026, 1, 1) + timedelta(days=i)), 100.0 if i < 60 else end) for i in range(80)]
         with mock.patch.object(b, "yahoo_closes", side_effect=closes):
-            return b.block_weak_borrowers()
+            return b.block_share_prices()
 
     def test_chip_owners_falling_alone_warns_on_both_lines(self):
         page = self.page(70.0, 101.0)
@@ -965,7 +1023,7 @@ class Landlords(unittest.TestCase):
     def test_everything_falling_together_warns_only_against_the_market(self):
         page = self.page(70.0, 70.0)
         self.assertEqual(page.count("a warning today"), 1)
-        self.assertEqual(page.count("no warning today"), 1)
+        self.assertEqual(page.count("no warning today"), 3)
 
 
 class Glance(unittest.TestCase):

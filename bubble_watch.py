@@ -101,18 +101,25 @@ COMMITMENTS = [  # ticker, CIK, concept, what the company's filings say the tagg
     ("NVDA", 1045810, "UnrecordedUnconditionalPurchaseObligationBalanceSheetAmount",
      "Data center leases signed but not yet started, tagged once a year"),
 ]
-WEAK_BORROWERS = ["CRWV", "IREN", "HUT", "CIFR", "WULF", "APLD", "ORCL"]
-WEAK_BASKET_PCT, WEAK_EACH_PCT, QQQ_CALM_PCT = 20, 15, 5  # see block_weak_borrowers
-HARDWARE = [  # Yahoo ticker, name: chips, then memory, then hard drives
+# The share prices section, as Yahoo ticker and name. The first four lists have warning lines.
+WEAK_BORROWERS = [("CRWV", "CoreWeave"), ("IREN", "IREN"), ("HUT", "Hut 8"), ("CIFR", "Cipher"), ("WULF", "TeraWulf"),
+                  ("APLD", "Applied Digital")]
+WEAK_BASKET_PCT, WEAK_EACH_PCT, QQQ_CALM_PCT = 20, 15, 5  # see block_share_prices
+HARDWARE = [  # chips, then memory, then hard drives
     ("NVDA", "Nvidia"), ("AMD", "AMD"), ("AVGO", "Broadcom"), ("TSM", "TSMC"),
     ("005930.KS", "Samsung"), ("000660.KS", "SK hynix"), ("MU", "Micron"), ("SNDK", "Sandisk"), ("285A.T", "Kioxia"),
     ("WDC", "Western Digital"), ("STX", "Seagate"),
 ]
 HARDWARE_DROP_PCT = 20    # average one-month fall in their shares
-HARDWARE_MAX_LAG = 12     # days a share's latest close may trail the newest one: markets differ in their holidays
+SHARES_MAX_LAG = 12     # days a share's latest close may trail the newest one: markets differ in their holidays
 ANTHROPIC_IPO_PRICE = 83  # dollars, from the prospectus
 ANTHROPIC_PROSPECTUS = "https://www.sec.gov/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm"
 LANDLORDS = [("DLR", "Digital Realty"), ("EQIX", "Equinix")]  # own the buildings and power, not the chips
+OTHER_SHARES = [  # other listed companies that the page's sections cover: only shown, and in no warning line
+    ("ORCL", "Oracle"), ("MSFT", "Microsoft"), ("GOOGL", "Alphabet"), ("AMZN", "Amazon"), ("META", "Meta"), ("SPCX", "SpaceX"),
+]
+NEW_LISTINGS = ["SPCX", "ANT"]  # listed in 2026, so their 52-week highs may cover less than a year
+MOVE_FULL_PCT = 75  # a share price change this big gets the darkest red or green
 CDS_NAMES = [("CRWV", "CoreWeave"), ("ORCL", "Oracle"), ("NVDA", "Nvidia")]  # charted, and looked for in the news
 
 # Market-implied ratings, following Groundbreaker's "Mark to Swap": the median five-year CDS spread (bp)
@@ -571,6 +578,16 @@ def pct(v, red_if_negative=False):
     return f'<span class="bad">{s}</span>' if red_if_negative and v < 0 else s
 
 
+def move_cell(v):
+    """A table cell for a change in percent, red for a fall and green for a rise, darker for a bigger one.
+    The scale is the same in every column and on every day."""
+    if v is None or round(v, 1) == 0:
+        return pct(v)
+    depth = 0.1 + 0.9 * min(1, abs(v) / MOVE_FULL_PCT)
+    darkest = (232, 120, 120) if v < 0 else (110, 190, 130)
+    return pct(v), ' style="background:#' + "".join(f"{round(255 - (255 - c) * depth):02x}" for c in darkest) + '"'
+
+
 # Every block returns one piece of HTML that holds both versions of its section. for_page() marks
 # what only people see and for_llms() what only llms.txt has; anything unmarked is in both. main()
 # then takes page_version() and llms_version() of the finished page.
@@ -715,17 +732,19 @@ NUMBER = re.compile(r"[-+−×]?[$₩¥€]?\d[\d,.]*(%|bp|[BMK]|x| points)?")
 def number_columns(rows):
     """The columns, counted from 1, that hold numbers, or words in place of one such as "n/a". Not
     the first, which names the row."""
-    plain = [[re.sub(r"<[^>]+>", "", str(c)).strip() for c in r] for r in rows]
+    plain = [[re.sub(r"<[^>]+>", "", str(c[0] if isinstance(c, tuple) else c)).strip() for c in r] for r in rows]
     words = lambda c: not re.search(r"\d", c) or c.startswith("not available")
     return [i + 1 for i, cells in enumerate(zip(*plain)) if i and any(map(NUMBER.fullmatch, cells))
             and all(NUMBER.fullmatch(c) or words(c) for c in cells)]
 
 
 def table(header, rows):
-    """A table. Its data-n attribute lists the columns of numbers, which the page aligns on the right."""
+    """A table. Its data-n attribute lists the columns of numbers, which the page aligns on the right.
+    A cell is its HTML, or (HTML, attributes of its <td>)."""
     numbers = number_columns(rows)
+    cell = lambda c: f"<td{c[1]}>{c[0]}</td>" if isinstance(c, tuple) else f"<td>{c}</td>"
     head = "".join(f"<th>{h}</th>" for h in header)
-    body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
+    body = "".join("<tr>" + "".join(map(cell, r)) + "</tr>" for r in rows)
     aligned = f' data-n="{" ".join(map(str, numbers))}"' if numbers else ""
     return f"<table{aligned}><tr>{head}</tr>{body}</table>"
 
@@ -1521,72 +1540,6 @@ def block_backlog():
         f"<p>Up to {HISTORY_QUARTERS} quarters for each company:</p>",
         table(["Company", "Quarter ending", "Backlog ($B)", "vs the quarter before", "vs a year earlier"], history))
     return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
-
-
-def block_hardware_shares():
-    """Share prices of Anthropic and of the companies that make chips, memory and hard drives."""
-    names = dict([("ANT", "Anthropic")] + HARDWARE)
-    prices, rows, moves, ends = {}, {}, {}, {}
-    for ticker, series, err in per_item(list(names), lambda t: f"the {names[t]} share price", yahoo_closes):
-        label = esc(names[ticker] + (" (ANT)" if ticker == "ANT" else ""))
-        if err or not series:
-            rows[ticker] = [label, not_available(err), "n/a", "n/a", "n/a"]
-            continue
-        last, r1m, r3m, dd = share_moves(series)
-        prices[ticker], ends[ticker], moves[ticker] = dict(series), series[-1][0], r1m
-        shown = f"₩{last:,.0f}" if ticker.endswith(".KS") else f"¥{last:,.0f}" if ticker.endswith(".T") else f"${last:,.2f}"
-        rows[ticker] = [label, shown, pct(r1m), pct(r3m), pct(dd)]
-    newest = max(ends.values())
-    for ticker, end in ends.items():
-        if days_between(end, newest) > HARDWARE_MAX_LAG:  # from an older saved copy
-            rows[ticker][1] += f' <span class="error">from the close of {esc(end)}</span>'
-            moves[ticker] = None
-    out = table(["Company", "Latest close", "1 month", "3 months", "From 52-week high"], list(rows.values()))
-
-    fresh = "ANT" in ends and days_between(ends["ANT"], newest) <= HARDWARE_MAX_LAG
-    price = prices["ANT"][ends["ANT"]] if fresh else None
-    gap = (price / ANTHROPIC_IPO_PRICE - 1) * 100 if fresh else None
-    out += line(
-        "Cloud companies are counting on Anthropic to pay for the computing power it has ordered. The limit is its IPO price.",
-        gap < 0 if fresh else None,
-        f"Anthropic closed at ${price:,.2f} on {day(ends['ANT'])}, {abs(gap):.1f}% {'below' if gap < 0 else 'above'} its IPO "
-        f"price of ${ANTHROPIC_IPO_PRICE}." if fresh else "There's no recent price for Anthropic today.",
-        f"Anthropic's latest close is below its IPO price of ${ANTHROPIC_IPO_PRICE}", any_fall(gap or 0))
-
-    makers = [t for t, _ in HARDWARE]
-    lacking = [names[t] for t in makers if moves.get(t) is None]
-    average = None if lacking else st.mean(moves[t] for t in makers)
-    fell = sum(moves[t] < 0 for t in makers) if not lacking else 0
-    out += line(
-        "These companies make the chips, memory and drives that fill data centers. The limit is an average fall of "
-        f"{HARDWARE_DROP_PCT}% in a month.",
-        None if lacking else average <= -HARDWARE_DROP_PCT,
-        f"There's no one-month change today for {and_list(lacking)}." if lacking else
-        f"Over the last month the {len(makers)} hardware makers {moved(average)} on average, and {fell} of them fell.",
-        f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days",
-        -(average or 0) / HARDWARE_DROP_PCT)
-    below = [d for d, c in prices.get("ANT", {}).items() if c < ANTHROPIC_IPO_PRICE]
-    listed = thinned(set().union(*prices.values()))
-    out += background(
-        f'Anthropic sold shares at ${ANTHROPIC_IPO_PRICE} each in its IPO, according to <a href="{ANTHROPIC_PROSPECTUS}">its '
-        "prospectus</a>, and they began trading on the Nasdaq on November 19, 2026. Its changes are blank until it has traded "
-        "for long enough, and its 52-week high only covers the days since then. As of December 2026, OpenAI's "
-        "shares weren't listed."
-        + (f" In the last year Anthropic has closed below its IPO price on {len(below)} day{'s' * (len(below) != 1)}, most "
-           f"recently {day(below[-1])}." if below else ""),
-        "Nvidia, AMD and Broadcom design chips and TSMC makes them. Samsung, SK hynix and Micron make memory chips. Sandisk and "
-        "Kioxia make flash memory. Western Digital and Seagate make hard drives. Toshiba "
-        '<a href="https://www.irishtimes.com/business/markets/2023/12/20/toshiba-delists-after-74-years-on-tokyo-stock-market">left '
-        "the stock market</a> in December 2023, but Kioxia used to be its memory business.",
-        "These companies sell to more than AI data centers. Samsung also makes phones and appliances, for example, so one "
-        "company's shares can fall for reasons that have nothing to do with AI. That's why the warning uses the average.",
-        "One month is 21 trading days and three months is 63, counted in each share's own market. Changes are in the currency "
-        "the share trades in. The Samsung and SK hynix prices are from Seoul in won, Kioxia's is from Tokyo in yen, and TSMC's is "
-        "for its New York shares. Past prices are adjusted for share splits.",
-        "<p>Daily closes for the last 90 days, and the last close of each week before that:</p>",
-        table(["Date"] + [esc(names[t]) for t in prices],
-              [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
-    return out + source("Yahoo Finance", "https://finance.yahoo.com/")
 
 
 def drive_maker(cik, first):
@@ -2700,73 +2653,126 @@ def share_moves(series):
     return closes[-1], back(21), back(63), (closes[-1] / max(closes) - 1) * 100
 
 
-def block_weak_borrowers():
-    rows, row_of, moves, ends, missing, prices = [], {}, {}, {}, [], {}
-    landlords = dict(LANDLORDS)
-    tickers = WEAK_BORROWERS + ["QQQ"] + list(landlords)
-    for ticker, series, err in per_item(tickers, lambda t: f"the {t} share price", yahoo_closes):
-        label = ("QQQ, the Nasdaq-100" if ticker == "QQQ"
-                 else f"{ticker}, {landlords[ticker]}" if ticker in landlords else ticker)
+def block_share_prices():
+    """Every listed company the page covers, the furthest below its 52-week high first, and four warning
+    lines: the six most indebted AI companies against the market and against the landlords,
+    Anthropic, and hardware makers."""
+    names = dict(WEAK_BORROWERS + [("QQQ", "Nasdaq-100")] + LANDLORDS + [("ANT", "Anthropic")] + HARDWARE + OTHER_SHARES)
+    abroad = lambda t: t.endswith((".KS", ".T"))
+    label = lambda t: esc(names[t] if abroad(t) or names[t] == t else f"{names[t]} ({t})")
+    prices, moves, ends, rows, unread = {}, {}, {}, [], []
+    for ticker, series, err in per_item(list(names), lambda t: f"the {names[t]} share price", yahoo_closes):
         if err or not series:
-            missing.append(ticker)
-            rows.append([label, not_available(err), "n/a", "n/a", "n/a"])
+            unread.append([label(ticker), not_available(err), "n/a", "n/a", "n/a"])
             continue
-        prices[ticker] = dict(series)
-        last, r1m, r3m, dd = share_moves(series)
-        ends[ticker], moves[ticker] = series[-1][0], r1m
-        rows.append([label, f"{last:,.2f}", pct(r1m), pct(r3m), pct(dd)])
-        row_of[ticker] = rows[-1]
-    last_day = max(ends.values())
-    for ticker, row in row_of.items():
-        if ends[ticker] < last_day:  # from an older saved copy: its own date, and not compared with the rest
-            row[1] += f' <span class="error">from the close of {esc(ends[ticker])}</span>'
-            moves[ticker] = None
-    out = table(["Ticker", f"Close on {esc(last_day)}", "1 month", "3 months", "From 52-week high"], rows)
-    group = [t for t in WEAK_BORROWERS if t != "ORCL"]
+        prices[ticker], ends[ticker] = dict(series), series[-1][0]
+    newest = max(ends.values())
+    us_day = max((d for t, d in ends.items() if not abroad(t)), default=newest)
+    compared = [t for t, _ in WEAK_BORROWERS + LANDLORDS] + ["QQQ"]  # with each other, so on the same day
+    compared_day = max((ends[t] for t in compared if t in ends), default=newest)
+    for ticker, series in prices.items():
+        last, r1m, r3m, dd = share_moves(list(series.items()))
+        end = ends[ticker]
+        behind, lagging = not abroad(ticker) and end < us_day, days_between(end, newest) > SHARES_MAX_LAG
+        old = lagging or (ticker in compared and end < compared_day)  # from an older saved copy
+        moves[ticker] = None if old else r1m
+        shown = f"₩{last:,.0f}" if ticker.endswith(".KS") else f"¥{last:,.0f}" if ticker.endswith(".T") else f"${last:,.2f}"
+        if behind or lagging:
+            shown += f' <span class="error">from the close of {esc(end)}</span>'
+        rows.append((dd, [label(ticker), shown, move_cell(dd), move_cell(r1m), move_cell(r3m)]))
+    rows = [r for _, r in sorted(rows, key=lambda r: r[0])] + unread
+    recent = [f"{date.fromisoformat(first):%B %Y} for {names[t]}" for t in NEW_LISTINGS
+              if t in prices and (TODAY - date.fromisoformat(first := min(prices[t]))).days < 355]
+    out = ('<p class="muted">' + for_page("Falls are red and rises are green, darker for bigger moves. ")
+           + f"US prices are from the close on {day(us_day)}."
+           + (f" The 52-week high only goes back to {and_list(recent)}, when trading began." if recent else "") + "</p>"
+           + table(["Company", "Latest close", "From 52-week high", "1 month", "3 months"], rows))
+
+    group = [t for t, _ in WEAK_BORROWERS]
     # Every one of the six and QQQ is needed: an average over fewer can't say the line wasn't reached.
-    lacking = [t for t in group + ["QQQ"] if moves.get(t) is None]
+    lacking = [names[t] for t in group + ["QQQ"] if moves.get(t) is None]
     basket = None if lacking else st.mean(moves[t] for t in group)
     fell = [t for t in group if moves.get(t) is not None and moves[t] <= -WEAK_EACH_PCT]
     qqq = moves.get("QQQ")
     crossed = (None if lacking
                else basket <= -WEAK_BASKET_PCT and len(fell) >= 4 and qqq > -QQQ_CALM_PCT)
     out += line(
-        f"This looks for the six most indebted, {and_list(group)}, falling together while the market holds up. It takes an "
-        f"average fall of {WEAK_BASKET_PCT}% in a month, with at least four of them down {WEAK_EACH_PCT}%, while QQQ "
-        f"loses less than {QQQ_CALM_PCT}%.",
+        f"This looks for the six most indebted, {and_list(names[t] for t in group)}, falling together while the market holds "
+        f"up. It takes an average fall of {WEAK_BASKET_PCT}% in a month, with at least four of them down {WEAK_EACH_PCT}%, "
+        f"while QQQ loses less than {QQQ_CALM_PCT}%.",
         crossed, (f"Over the last month the six {moved(basket)} on average, {len(fell)} fell "
                   f"{WEAK_EACH_PCT}% or more, and QQQ {moved(qqq)}." if crossed is not None
                   else f"There's no one-month change today for {and_list(lacking)}."),
         f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average, at least four of them fell "
         f"{WEAK_EACH_PCT}% or more, and QQQ fell less than {QQQ_CALM_PCT}% or rose", -(basket or 0) / WEAK_BASKET_PCT)
     # The same fall measured against the landlords, who own buildings and power but not the chips.
-    rented = [moves[t] for t in landlords if moves.get(t) is not None]
-    land = st.mean(rented) if len(rented) == len(landlords) else None
+    rented = [moves[t] for t, _ in LANDLORDS if moves.get(t) is not None]
+    land = st.mean(rented) if len(rented) == len(LANDLORDS) else None
     apart = None if basket is None or land is None else basket <= -WEAK_BASKET_PCT and land > -QQQ_CALM_PCT
-    names = " and ".join(landlords.values())
+    landlords = " and ".join(name for _, name in LANDLORDS)
     out += line(
-        f"John Hempton expects better chips to hurt whoever owns today's, but not landlords like {names}. The six falling "
+        f"John Hempton expects better chips to hurt whoever owns today's, but not landlords like {landlords}. The six falling "
         f"{WEAK_BASKET_PCT}% while those two lose less than {QQQ_CALM_PCT}% would fit that.",
         apart, (f"Over the last month the six {moved(basket)} on average and the landlords {moved(land)}."
                 if apart is not None else "Some one-month changes couldn't be worked out today."),
-        f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average while {names} fell less than "
+        f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average while {landlords} fell less than "
         f"{QQQ_CALM_PCT}% on average or rose", -(basket or 0) / WEAK_BASKET_PCT)
+
+    fresh = "ANT" in ends and days_between(ends["ANT"], newest) <= SHARES_MAX_LAG
+    price = prices["ANT"][ends["ANT"]] if fresh else None
+    gap = (price / ANTHROPIC_IPO_PRICE - 1) * 100 if fresh else None
+    out += line(
+        "Cloud companies are counting on Anthropic to pay for the computing power it has ordered. The limit is its IPO price.",
+        gap < 0 if fresh else None,
+        f"Anthropic closed at ${price:,.2f} on {day(ends['ANT'])}, {abs(gap):.1f}% {'below' if gap < 0 else 'above'} its IPO "
+        f"price of ${ANTHROPIC_IPO_PRICE}." if fresh else "There's no recent price for Anthropic today.",
+        f"Anthropic's latest close is below its IPO price of ${ANTHROPIC_IPO_PRICE}", any_fall(gap or 0))
+
+    makers = [t for t, _ in HARDWARE]
+    lacking = [names[t] for t in makers if moves.get(t) is None]
+    average = None if lacking else st.mean(moves[t] for t in makers)
+    down = sum(moves[t] < 0 for t in makers) if not lacking else 0
+    out += line(
+        f"{and_list(names[t] for t in makers)} make the chips, memory and drives that fill data centers. The limit is an "
+        f"average fall of {HARDWARE_DROP_PCT}% in a month.",
+        None if lacking else average <= -HARDWARE_DROP_PCT,
+        f"There's no one-month change today for {and_list(lacking)}." if lacking else
+        f"Over the last month the {len(makers)} hardware makers {moved(average)} on average, and {down} of them fell.",
+        f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days",
+        -(average or 0) / HARDWARE_DROP_PCT)
+
+    below = [d for d, c in prices.get("ANT", {}).items() if c < ANTHROPIC_IPO_PRICE]
     listed = thinned(set().union(*prices.values()))
     out += background(
-        "These companies' shares stand in for their bonds, whose prices aren't freely available. "
+        "The table has every listed company that the other sections cover, and QQQ, a fund that follows the Nasdaq-100. It "
+        "leaves out companies that only come up in the news. Oracle, Microsoft, Alphabet, Amazon, Meta and SpaceX are in the "
+        "table but in none of the warnings. The furthest below its 52-week high comes first.",
+        "The shares of the six most indebted companies stand in for their bonds, whose prices aren't freely available. "
         'Ares describes the miners as going "from bitcoin miner to investment grade issuer in three '
-        'years (or less)", and CoreWeave is one of the biggest borrowers against GPUs. CRWV is CoreWeave, HUT is Hut 8, '
-        "CIFR is Cipher, WULF is TeraWulf, APLD is Applied Digital and ORCL is Oracle. Oracle is in the table but not in the "
-        "average of the six.",
+        'years (or less)", and CoreWeave is one of the biggest borrowers against GPUs.',
         "Shares like these often swing 50% or more for no credit reason, and the miners' shares also track bitcoin, so check "
         "bitcoin first. A fall alongside news of a pulled bond sale or a downgrade matters more.",
         f'The comparison with the landlords follows <a href="{HEMPTON_URL}">John Hempton</a>. They own the buildings, power '
         "and cooling. He expects better chips to make existing ones obsolete, hurting whoever owns them, while the landlords "
         '"might be fine".',
-        "One month is 21 trading days and three months is 63. The 52-week high is the highest daily close in the last "
-        "year. If any of the six or QQQ is missing, the warning can't be worked out and needs checking by hand.",
-        "<p>Daily closes in dollars for the last 90 days, and the last close of each week before that:</p>",
-        table(["Date"] + list(prices), [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
+        f'Anthropic sold shares at ${ANTHROPIC_IPO_PRICE} each in its IPO, according to <a href="{ANTHROPIC_PROSPECTUS}">its '
+        "prospectus</a>, and they began trading on the Nasdaq on November 19, 2026. Its changes are blank until it has traded "
+        "for long enough. As of December 2026, OpenAI's shares weren't listed."
+        + (f" In the last year Anthropic has closed below its IPO price on {len(below)} day{'s' * (len(below) != 1)}, most "
+           f"recently {day(below[-1])}." if below else ""),
+        "Nvidia, AMD and Broadcom design chips and TSMC makes them. Samsung, SK hynix and Micron make memory chips. Sandisk and "
+        "Kioxia make flash memory. Western Digital and Seagate make hard drives. Toshiba "
+        '<a href="https://www.irishtimes.com/business/markets/2023/12/20/toshiba-delists-after-74-years-on-tokyo-stock-market">left '
+        "the stock market</a> in December 2023, but Kioxia used to be its memory business.",
+        "The hardware makers sell to more than AI data centers. Samsung also makes phones and appliances, for example, so one "
+        "company's shares can fall for reasons that have nothing to do with AI. That's why the warning uses the average.",
+        "One month is 21 trading days and three months is 63, counted in each share's own market. The 52-week high is the "
+        "highest daily close in the last year. Changes are in the currency the share trades in. The Samsung and SK hynix prices "
+        "are from Seoul in won, Kioxia's is from Tokyo in yen, and TSMC's is for its New York shares. Past prices are adjusted "
+        "for share splits. If a share that a warning needs is missing, the warning can't be worked out and needs checking by hand.",
+        "<p>Daily closes for the last 90 days, and the last close of each week before that:</p>",
+        table(["Date"] + [label(t) for t in prices],
+              [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
     return out + source("Yahoo Finance", "https://finance.yahoo.com/")
 
 
@@ -3663,11 +3669,11 @@ def block_news():
 
 
 SECTIONS = [
-    ("1. Credit", [
+    ("1. Credit and share prices", [
         ("Corporate bond spreads", block_spreads),
         ("Default risk from credit default swaps", block_cds),
         ("Market-implied ratings", block_cds_ratings),
-        ("Share prices of heavily indebted AI companies", block_weak_borrowers),
+        ("Share prices", block_share_prices),
     ]),
     ("2. Spending and income", [
         ("Big tech's capital spending and free cash flow", block_hyperscalers),
@@ -3680,7 +3686,6 @@ SECTIONS = [
     ("3. Computing power and storage", [
         ("GPU rental prices", block_gpu_prices),
         ("Hard drive makers' margins", block_hard_drives),
-        ("Share prices of Anthropic and hardware makers", block_hardware_shares),
         ("Investment in computers and software", block_buildout),
         ("US businesses using AI", block_adoption),
         ("AI use by country", block_ai_countries),
@@ -3750,7 +3755,7 @@ summary{cursor:pointer}
 @media (max-width:600px){.glance ul{columns:1}table{font-size:14px}td,th{padding:5px 6px}
   .multiples>div{flex:1 1 260px;max-width:380px}}
 /* On phones a table that is still too wide scrolls sideways by itself, not the whole page. */
-@media (max-width:500px){table{display:block;overflow-x:auto}}
+@media (max-width:500px){table{display:block;overflow-x:auto}td,th{padding:5px 3px}}
 a.gh{position:fixed;right:16px;bottom:16px;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
   background:#fff;color:#111}
 a.gh svg{width:24px;height:24px;fill:currentColor}
