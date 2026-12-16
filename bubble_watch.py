@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Daily AI-bubble watch.
 
-Fetches raw signals from free public sources and writes dashboard.html next
-to this script, and the same page as Markdown in llms.txt, where each chart is
-given as tables of its values. Each signal shows its own "start worrying" line; there is no
-score. The signals follow Ares's Fall 2026 "In the Gaps" newsletter and John
+Fetches raw signals from free public sources and writes two versions of one page
+next to this script: dashboard.html, a short one for people, and llms.txt, a long one
+in Markdown for language models, with the method, background and full data behind each
+signal. Each signal has its own warning line; there is no score. The signals follow Ares's Fall 2026 "In the Gaps" newsletter and John
 Hempton's 2026 interview on the Joe Walker Podcast (HEMPTON_URL below).
 
 Run from cron once or twice a day, e.g. at 03:00 and 15:00 UTC; by 15:00 FRED has usually posted the day's spreads (the server's clock is UTC):
@@ -55,7 +55,7 @@ LLMS_URL = "https://gestaltschaft.com/bubble/llms.txt"  # where site/src/worker.
 SEC_UA = os.environ.get("SEC_USER_AGENT", "bubble-watch admin@example.com")
 WEB_UA = "Mozilla/5.0 (X11; Linux x86_64)"
 
-# Worry lines. Edit these to taste.
+# Warning lines. Edit these to taste.
 BBB_WIDENING_BP = 30      # BBB spread this far above its 1-year low
 HY_WIDENING_BP = 100      # High-yield spread this far above its 1-year low
 GPU_DROP_13W_PCT = 10     # GPU on-demand median falls this much over 13 weeks
@@ -73,6 +73,9 @@ ADOPTION_BACK = 6            # surveys (about three months) over which business 
 HEMPTON_URL = "https://www.youtube.com/watch?v=GY5YyPLfqp0"
 # Groundbreaker's "Mark to Swap" (Nov 20, 2026), the source of the market-implied ratings below.
 MARK_TO_SWAP_URL = "https://www.groundbrkr.com/p/mark-to-swap-how-the-market-is-mispricing"
+
+ARES_URL = "https://www.ares.com/content/dam/aresmgmt/Documents/In-the-Gaps/Ares_InTheGaps_Newsletter_Fall-2026.pdf"
+GROUNDBREAKER_URL = "https://www.groundbrkr.com/t/ai"
 
 HYPERSCALERS = [  # ticker, SEC CIK, XBRL concept the company uses for capex
     ("MSFT", 789019, "PaymentsToAcquirePropertyPlantAndEquipment"),
@@ -121,7 +124,7 @@ DEEPSEEK_MODEL_NAME = "DeepSeek-V4.1-Flash"
 DEEPSEEK_KEY_FILE = os.path.join(HERE, ".deepseek_api_key")
 DEEPSEEK_TIMEOUT = 600
 MAX_HEADLINES = 700       # across all feeds; Google News returns at most 100 per search
-VISIBLE_HEADLINES = 6     # per feed; the rest fold away
+VISIBLE_FLAGGED = 3       # flagged stories shown per feed; the full list is folded away
 HEADLINE_STORE = os.path.join(HERE, "data", "headlines.json")
 STORE_DAYS = 90           # forget headlines not seen for this long
 
@@ -553,7 +556,47 @@ def pct(v, red_if_negative=False):
     return f'<span class="bad">{s}</span>' if red_if_negative and v < 0 else s
 
 
-STATUS = []        # (section title, anchor, crossed) for every worry line on the page, in order
+# Every block returns one piece of HTML that holds both versions of its section. for_page() marks
+# what only people see and for_llms() what only llms.txt has; anything unmarked is in both. main()
+# then takes page_version() and llms_version() of the finished page.
+PAGE_MARKS = ("<!--page-->", "<!--/page-->")
+LLMS_MARKS = ("<!--llms-->", "<!--/llms-->")
+
+
+def _mark(marks, html_):
+    if any(m in html_ for m in PAGE_MARKS + LLMS_MARKS):
+        raise ValueError("for_page() and for_llms() can't hold one another")
+    return marks[0] + html_ + marks[1] if html_ else ""
+
+
+def for_page(html_):
+    return _mark(PAGE_MARKS, html_)
+
+
+def for_llms(html_):
+    return _mark(LLMS_MARKS, html_)
+
+
+def _version(html_, keep, drop):
+    html_ = re.sub(re.escape(drop[0]) + ".*?" + re.escape(drop[1]), "", html_, flags=re.S)
+    return html_.replace(keep[0], "").replace(keep[1], "")
+
+
+def page_version(html_):
+    return _version(html_, PAGE_MARKS, LLMS_MARKS)
+
+
+def llms_version(html_):
+    return _version(html_, LLMS_MARKS, PAGE_MARKS)
+
+
+def background(*parts):
+    """What llms.txt adds to a section: paragraphs of text, and tables made with table()."""
+    return for_llms("<h4>Background and data</h4>" + "".join(
+        p if p.startswith("<") and not p.startswith("<a ") else f"<p>{p}</p>" for p in parts if p))
+
+
+STATUS = []        # (section title, anchor, crossed, detail, test) for every warning line on the page, in order
 SECTION = [None]   # (title, anchor) of the section being built, set by main() and block_news()
 
 
@@ -562,21 +605,25 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
 
 
-def line(rule, crossed, detail=""):
-    """The worry line for one signal and whether it is crossed now (crossed=None means the
-    reader has to check it by hand). rule completes the sentence "Worry if ..."."""
+def line(rule, crossed, detail="", test=""):
+    """The warning line for one signal: whether it is crossed now (crossed=None means the reader
+    has to check it by hand), what the figures say (detail), and why that matters or how far is too
+    far (rule). Both are whole sentences. Keep them short and leave the reasoning to background().
+    test is the exact condition, for llms.txt, and completes "The test is whether"."""
+    detail = detail.strip()
     if SECTION[0]:
-        STATUS.append((*SECTION[0], crossed))
+        STATUS.append((*SECTION[0], crossed, detail, test))
     if crossed is None:
         status = "This needs checking by hand today."
     else:
         status = '<span class="bad">There\'s a warning today.</span>' if crossed else "There's no warning today."
-    detail = f" {detail.strip()}" if detail.strip() else ""
-    return f'<div class="line"><p>Worry if {rule}</p><p>{status}{detail}</p></div>'
+    exact = for_llms(f"<p>The test is whether {test}.</p>") if test else ""
+    return f'<div class="line"><p>{status}{" " * bool(detail)}{detail}</p><p>{rule}</p>{exact}</div>'
 
 
 def no_line(text):
-    return f'<div class="line"><p>There\'s no fixed warning line for this one. {text}</p></div>'
+    """The box for a signal that has no fixed warning line."""
+    return f'<div class="line"><p>{text}</p></div>'
 
 
 def and_list(items):
@@ -596,6 +643,12 @@ def day(d):
     return f"{d:%b} {d.day}, {d.year}"
 
 
+def short_day(d):
+    """A date for a table on the page, e.g. "Jul 26"."""
+    d = date.fromisoformat(d) if isinstance(d, str) else d
+    return f"{d:%b} {d.day}"
+
+
 def not_available(err=None):
     """A table cell for a figure that could not be read today."""
     return f'<span class="error">not available today{f" ({esc(err)})" if err else ""}</span>'
@@ -607,13 +660,28 @@ def table(header, rows):
     return f"<table><tr>{head}</tr>{body}</table>"
 
 
+def joined(series):
+    """Rows for one table of several series with their own dates: [[date, value or None, ...]] from
+    [{date: value}], oldest first."""
+    return [[d] + [s.get(d) for s in series] for d in sorted(set().union(*series))]
+
+
+def thinned(dates, days=90):
+    """The dates of a long daily series that llms.txt lists: every one from the last `days` days, and
+    the last one of each week before that."""
+    dates = sorted(dates)
+    start = (date.fromisoformat(dates[-1]) - timedelta(days=days)).isoformat()
+    weekly = set({date.fromisoformat(d).isocalendar()[:2]: d for d in dates}.values())
+    return [d for d in dates if d > start or d in weekly]
+
+
 def source(text, url):
     return f'<p class="muted">Source: <a href="{esc(url)}">{esc(text)}</a></p>'
 
 
 # ---------- charts ----------
 # Inline SVG, no scripts (the page's security policy blocks them): hover text comes from <title>
-# elements, and every value is also in the table next to the chart.
+# elements, and llms.txt has every value.
 
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#4a3aa7"]  # blue, orange, aqua, violet: validated as a set on white
 INK, MUTED, GRID = "#111", "#52514e", "#e6e5e1"
@@ -824,10 +892,23 @@ def per_item(items, name, fn):
 
 
 def unavailable(names):
-    """The detail sentence for a worry line that is missing some of its items."""
+    """The detail sentence for a warning line that is missing some of its items."""
     return f" {and_list(names)} couldn't be read today." if names else ""
 
 
+def then_and_now(series, err=None):
+    """Three table cells for a figure tagged at various dates: the latest, the one nearest a year
+    before it (some aren't tagged every quarter, hence the wide window), and the change."""
+    if err or not series:
+        return [not_available(err) if err else "not reported", "n/a", "n/a"]
+    last = list(series)[-1]
+    earlier = [(e, v) for e, v in series.items() if 250 <= days_between(e, last) <= 460]
+    prev = min(earlier, key=lambda ev: abs(days_between(ev[0], last) - 365)) if earlier else None
+    return [f"${series[last] / 1e9:,.1f}B ({esc(last)})", f"${prev[1] / 1e9:,.1f}B ({esc(prev[0])})" if prev else "n/a",
+            f"×{series[last] / prev[1]:.1f}" if prev and prev[1] > 0 else "n/a"]
+
+
+HISTORY_QUARTERS = 20  # quarters of company figures listed in llms.txt
 ORACLE_STORE = os.path.join(HERE, "data", "oracle_prepayments.json")
 ORACLE_PREPAID = "IncreaseDecreaseInDeferredRevenuesFromCustomerPrepaymentsWithSignificantFinancingComponent"
 
@@ -903,10 +984,8 @@ def block_hyperscalers():
             notes += (f" {ticker} hasn't tagged finance lease repayments for the quarters to "
                       f"{and_list(day(e) for e in untagged)}, so they count as zero. They were "
                       f"${lease[tagged] / 1e9:,.2f}B in the quarter to {day(tagged)}.")
-        yoys = []
-        for e in ends[-2:]:
-            prior = year_earlier(capex, e)
-            yoys.append((capex[e] / prior - 1) * 100 if prior else None)
+        grew = lambda e: (capex[e] / prior - 1) * 100 if (prior := year_earlier(capex, e)) else None
+        yoys = [grew(e) for e in ends[-2:]]
         last6 = ends[-6:]
         if prepaid:
             notes += (" Oracle counts customers' advance payments for its data centers as operating cash flow, "
@@ -915,18 +994,25 @@ def block_hyperscalers():
             for e, (v, s) in prepaid_spans.items():
                 if v and e in last6 and days_between(s, e) > 100:
                     notes += (f" Oracle only tagged these as one total of ${v / 1e9:,.1f}B for {day(s)} to "
-                              f"{day(e)}, so the chart puts it all in the quarter to {day(e)}.")
-        return dict(last=last, ttm=ttm, yoys=yoys, notes=notes,
+                              f"{day(e)}, so the figures put it all in the quarter to {day(e)}.")
+        in_b = lambda series, e: f"{series[e] / 1e9:,.2f}" if e in series else ""
+        history = [[ticker, e, in_b(ocf, e), in_b(capex, e), in_b(lease, e), in_b(prepaid, e), in_b(fcf, e), pct(grew(e))]
+                   for e in ends[-HISTORY_QUARTERS:]]
+        return dict(last=last, ttm=ttm, yoys=yoys, notes=notes, history=history,
                     panel=(ticker, last6, [capex[e] / 1e9 for e in last6], [fcf[e] / 1e9 for e in last6]))
 
-    rows, panels, fcf_negative, fcf_unknown, capex_down, unknown, missing, notes = [], [], [], [], [], [], [], ""
+    brief, rows, panels, fcf_negative, fcf_unknown, capex_down, unknown, missing, notes = [], [], [], [], [], [], [], [], ""
+    history, latest = [], []
     for (ticker, *_), r, err in per_item(HYPERSCALERS, lambda it: f"{it[0]}'s capital spending and cash flow", company):
         if err:
             missing.append(ticker)
+            brief.append([ticker, not_available(err), "n/a"])
             rows.append([ticker, not_available(err), "n/a", "n/a"])
             continue
         yoys, ttm = r["yoys"], r["ttm"]
         notes += r["notes"]
+        history += r["history"]
+        latest.append(yoys[-1])
         if None in yoys:
             unknown.append(ticker)
         elif all(y < 0 for y in yoys):
@@ -936,43 +1022,55 @@ def block_hyperscalers():
         elif ttm < 0:
             fcf_negative.append(ticker)
         panels.append(r["panel"])
-        rows.append([ticker, esc(r["last"]), billions(ttm, True) if ttm is not None else "n/a",
-                     " and ".join(pct(y, True) for y in yoys)])
+        cash = billions(ttm, True) if ttm is not None else "n/a"
+        growth = " and ".join(pct(y, True) for y in yoys)
+        brief.append([ticker, cash, growth])
+        rows.append([ticker, esc(r["last"]), cash, growth])
     lo = min(0, *(min(f) for *_, f in panels))
     hi = max(0, *(max(c) for _, _, c, _ in panels))
-    out = legend([("Capital spending", SERIES[0]), ("Free cash flow", SERIES[1])])
-    out += '<p class="muted">The last six quarters in $ billions, on the same scale for each company.</p><div class="multiples">'
-    out += "".join(
-        f"<div><h5>{t}</h5>" + column_chart(ends, [("Capital spending", SERIES[0], c), ("Free cash flow", SERIES[1], f)],
-                                           money_b, (lo, hi), tip=money_tip,
-                                           aria=f"{t} capital spending and free cash flow, last six quarters") + "</div>"
-        for t, ends, c, f in panels) + "</div>"
-    out += table(["Company", "Latest quarter", "Free cash flow, last four quarters ($B)",
-                  "Spending vs a year earlier, last two quarters"], rows)
+    out = for_page(
+        legend([("Capital spending", SERIES[0]), ("Free cash flow", SERIES[1])])
+        + '<p class="muted">In $ billions, by quarter.</p><div class="multiples">'
+        + "".join(
+            f"<div><h5>{t}</h5>" + column_chart(ends, [("Capital spending", SERIES[0], c), ("Free cash flow", SERIES[1], f)],
+                                               money_b, (lo, hi), tip=money_tip,
+                                               aria=f"{t} capital spending and free cash flow, last six quarters") + "</div>"
+            for t, ends, c, f in panels) + "</div>"
+        + table(["Company", "Free cash flow, last four quarters ($B)", "Spending vs a year earlier, last two quarters"], brief))
+    out += for_llms(table(["Company", "Latest quarter", "Free cash flow, last four quarters ($B)",
+                           "Spending vs a year earlier, last two quarters"], rows))
     detail = f"{and_list(capex_down)} spent less than a year earlier in both of the last two quarters." if capex_down else ""
+    if not capex_down and not missing and latest and all(y is not None and y > 0 for y in latest):
+        detail = "All of them spent more in their latest quarter than a year earlier."
     if unknown:
         detail += f" There's no year-earlier figure for {and_list(unknown)}."
     detail += unavailable(missing)
     out += line(
-        "any of these companies spends less in a quarter than it did a year earlier, two quarters running. "
-        "Ares expects disappointing AI revenue to make boards cut back. Cuts are announced on earnings calls "
-        "months before they show up here, so the calls are worth listening to. Microsoft, Alphabet, Amazon and "
-        "Meta report around the end of January, April, July and October, and Oracle in the middle of March, "
-        "June, September and December.",
-        True if capex_down else (None if unknown or missing else False), detail)
+        "It would take two quarters in a row of spending less than a year earlier at one of them. Companies announce cuts on "
+        "earnings calls months before they show up here.",
+        True if capex_down else (None if unknown or missing else False), detail,
+        "any one company's capital spending was lower than in the same quarter a year earlier in both of its last two quarters")
     out += line(
-        "a company's free cash flow over the last four quarters is negative, meaning that over a full year "
-        "its spending and lease payments used more cash than the business brought in. Single quarters swing "
-        "with the seasons, so they don't count on their own. Ares pointed to recent negative quarters at "
-        "Alphabet and Amazon.",
+        "Below zero means a company's spending and lease payments used more cash than its business brought in over the year.",
         True if fcf_negative else (None if fcf_unknown or missing else False),
         (f"Free cash flow over the last four quarters was negative at {and_list(fcf_negative)}." if fcf_negative else "")
         + (f" There's no four-quarter figure for {and_list(fcf_unknown)}." if fcf_unknown else "")
-        + unavailable(missing))
-    out += ('<p class="muted">Free cash flow here is operating cash flow minus purchases of property and '
-            "equipment and repayments of finance leases, as filed. That's Meta's definition, and Amazon and "
-            f"Microsoft work theirs out differently.{notes}</p>")
-    return out + source("SEC EDGAR XBRL filings", "https://www.sec.gov/edgar/search/")
+        + unavailable(missing),
+        "any one company's free cash flow adds up to less than zero over its last four quarters")
+    out += background(
+        "Capital spending is what these companies pay for data centers, chips and other equipment. Ares expects disappointing "
+        "AI revenue to make boards cut back. Microsoft, Alphabet, Amazon and Meta report around the end of January, April, July and October, and "
+        "Oracle in the middle of March, June, September and December. Ares also pointed to recent quarters of negative free "
+        "cash flow at Alphabet and Amazon. Single quarters swing with the seasons, so they don't count on their own.",
+        "Free cash flow here is operating cash flow minus purchases of property and equipment and repayments of finance "
+        "leases, as filed. That's Meta's definition, and Amazon and Microsoft work theirs out differently. 10-Q cash flow "
+        "statements give totals for the year so far, so a quarter is the difference between two of those totals. Finance "
+        f"lease repayments count as zero in quarters where a company didn't tag them.{notes}",
+        f"<p>Up to {HISTORY_QUARTERS} quarters for each company, in $ billions. An empty cell means the company didn't tag "
+        "the figure for that quarter.</p>",
+        table(["Company", "Quarter ending", "Operating cash flow", "Capital spending", "Finance lease repayments",
+               "Customer prepayments left out", "Free cash flow", "Spending vs a year earlier"], history))
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
 REVENUE_CONCEPTS = ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"]  # companies use one or the other
@@ -1003,22 +1101,26 @@ def block_payback():
         total = lambda d, es: sum(d[e] for e in es)
         now, before = ends[4:], ends[:4]
         r = dict(last=ends[-1], capex=total(capex, now), capex0=total(capex, before),
-                 rev=total(rev, now), rev0=total(rev, before))
+                 rev=total(rev, now), rev0=total(rev, before),
+                 quarters=[[ticker, e, f"{capex[e] / 1e9:,.2f}", f"{rev[e] / 1e9:,.2f}",
+                            f"{dep[e] / 1e9:,.2f}" if e in dep else ""] for e in ends])
         if all(e in dep for e in ends):
             r.update(dep=total(dep, now), dep0=total(dep, before))
         return r
 
     grew = lambda new, old: f"{(new / old - 1) * 100:+.0f}%"
     ratio = lambda v: f'<span class="bad">{v:.2f}</span>' if v < 1 else f"{v:.2f}"
-    rows, short, unknown, missing, notes = [], [], [], [], ""
+    brief, rows, quarters, short, unknown, missing, notes = [], [], [], [], [], [], ""
     capex_sum = need_sum = added_sum = 0
     for (ticker, *_), r, err in per_item(HYPERSCALERS, lambda it: f"{it[0]}'s revenue and capital spending", company):
         if err:
             missing.append(ticker)
+            brief.append([ticker, not_available(err)] + ["n/a"] * 3)
             rows.append([ticker, not_available(err)] + ["n/a"] * 6)
             continue
         if r.get("capex", 0) <= 0 or r["rev0"] <= 0 or r["capex0"] <= 0:
             unknown.append(ticker)
+            brief.append([ticker] + ["n/a"] * 4)
             rows.append([ticker, esc(r["last"] or "n/a")] + ["n/a"] * 6)
             continue
         notes += stale(r["last"], f"{ticker}'s revenue and capital spending")
@@ -1026,39 +1128,54 @@ def block_payback():
         capex_sum, need_sum, added_sum = capex_sum + r["capex"], need_sum + need, added_sum + added
         if added < need:
             short.append(ticker)
+        quarters += r["quarters"]
+        figures = [billions(need), billions(added, True), ratio(added / need)]
+        brief.append([ticker, billions(r["capex"])] + figures)
         rows.append([ticker, esc(r["last"]), billions(r["capex"]),
                      f"{r['capex'] / r['rev'] * 100:.0f}%, was {r['capex0'] / r['rev0'] * 100:.0f}%",
-                     f"{grew(r['dep'], r['dep0'])}, revenue {grew(r['rev'], r['rev0'])}" if r.get("dep0") else "n/a",
-                     billions(need), billions(added, True), ratio(added / need)])
+                     f"{grew(r['dep'], r['dep0'])}, revenue {grew(r['rev'], r['rev0'])}" if r.get("dep0") else "n/a"]
+                    + figures)
     counted = len(rows) - len(missing) - len(unknown)
     if counted > 1:
-        rows.append([f"<b>All {counted}</b>", "", billions(capex_sum), "", "", billions(need_sum),
-                     billions(added_sum, True), ratio(added_sum / need_sum)])
-    out = table(["Company", "Four quarters to", "Capital spending ($B)", "Spending as % of revenue",
-                 "Depreciation growth", "Revenue needed a year ($B)", "Revenue added over the year ($B)",
-                 "Added ÷ needed"], rows)
+        figures = [billions(need_sum), billions(added_sum, True), ratio(added_sum / need_sum)]
+        brief.append([f"<b>All {counted}</b>", billions(capex_sum)] + figures)
+        rows.append([f"<b>All {counted}</b>", "", billions(capex_sum), "", ""] + figures)
+    out = for_page(table(["Last four quarters, $B", "Capital spending", "New revenue needed", "New revenue added",
+                          "Added ÷ needed"], brief))
+    out += for_llms(table(["Company", "Four quarters to", "Capital spending ($B)", "Spending as % of revenue",
+                           "Depreciation growth", "Revenue needed a year ($B)", "Revenue added over the year ($B)",
+                           "Added ÷ needed"], rows))
+    cents = f"{REVENUE_PER_CAPEX * 100:.0f} cents"
     out += line(
-        "any of the five adds less revenue over a year than that year's spending calls for, using "
-        f'<a href="{HEMPTON_URL}">John Hempton</a>\'s rough math. He reckons the $7 trillion or so of AI '
-        "spending planned through 2030 needs about $2 trillion a year in revenue, because the chips wear out "
-        "in about five years and are expensive to run. That's about "
-        f"{REVENUE_PER_CAPEX * 100:.0f} cents of new revenue a year for every dollar spent. He doubts the money "
-        "is there. Households won't pay that much, and businesses would only pay it out of wages they save, "
-        "about a tenth of all the wages paid in rich countries.",
+        f'By <a href="{HEMPTON_URL}">John Hempton</a>\'s rough math, every dollar of AI spending needs about {cents} of new '
+        "revenue a year to pay off. Each company should be adding at least that much.",
         True if short else (None if unknown or missing else False),
         (f"{and_list(short)} added less revenue than {'its' if len(short) == 1 else 'their'} spending calls for."
          if short else "")
         + (f" All {counted} together added ${added_sum / 1e9:,.0f}B against ${need_sum / 1e9:,.0f}B needed."
            if counted > 1 else "")
-        + (f" {and_list(unknown)} hasn't filed two full years of consecutive quarters." if unknown else "")
-        + unavailable(missing) + notes)
-    out += ('<p class="muted">This is a rough test. It flatters the companies because revenue from all their '
-            "businesses counts, and it's harsh on them because spending includes things like warehouses and "
-            "replacement equipment, and data centers earn nothing until they're switched on. When depreciation "
-            "grows faster than revenue, margins are being squeezed. Hempton notes how much depends on how long "
-            "chips are assumed to last. When Google changed its estimate from four years to six, its profits "
-            "moved by billions.</p>")
-    return out + source("SEC EDGAR XBRL filings", "https://www.sec.gov/edgar/search/")
+        + (f" {and_list(unknown)} {'hasn' if len(unknown) == 1 else 'haven'}'t filed two full years of consecutive quarters."
+           if unknown else "")
+        + unavailable(missing) + notes,
+        "any one company's revenue over its last four quarters, minus its revenue over the four before, is less than 2/7 of "
+        "its capital spending over the last four")
+    out += background(
+        "Hempton reckons the $7 trillion or so of AI spending planned through 2030 needs about $2 trillion a year in "
+        f"revenue, because the chips wear out in about five years and are expensive to run. That's where the {cents} come "
+        "from. He doubts the money is there. Households won't pay that much, and businesses would only pay it out of wages "
+        "they save, about a tenth of all the wages paid in rich countries.",
+        "Revenue needed is a company's capital spending over its last four quarters times 2/7. Revenue added is its revenue "
+        "over those four quarters minus its revenue over the four before. A ratio below 1 means it added less than its "
+        "spending calls for.",
+        "This is a rough test. It flatters the companies because revenue from all their businesses counts, and it's harsh on "
+        "them because spending includes things like warehouses and replacement equipment, and data centers earn nothing until "
+        "they're switched on. When depreciation grows faster than revenue, margins are being squeezed. Hempton notes how much "
+        "depends on how long chips are assumed to last. When Google changed its estimate from four years to six, its profits "
+        "moved by billions.",
+        "<p>The eight quarters behind each company's figures, in $ billions. An empty cell means the company didn't tag "
+        "depreciation on its own for that quarter.</p>",
+        table(["Company", "Quarter ending", "Capital spending", "Revenue", "Depreciation"], quarters))
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
 def block_nvidia():
@@ -1066,16 +1183,15 @@ def block_nvidia():
     ends = list(rev)[-6:]
     gap = not consecutive(ends[-2:])
     change = None if gap else (rev[ends[-1]] / rev[ends[-2]] - 1) * 100
-    out = ('<p class="muted">Quarterly revenue in $ billions.</p><div style="max-width:480px">'
-           + column_chart(ends, [("Revenue", SERIES[0], [rev[e] / 1e9 for e in ends])], money_b,
-                          w=480, h=220, tip=money_tip, aria="Nvidia quarterly revenue, last 6 quarters") + "</div>")
-    out += line("Nvidia's revenue falls from one quarter to the next. Its sales are where AI spending lands, "
-                "so a fall means buyers are slowing down. Nvidia also forecasts next quarter's revenue when it "
-                "reports in late February, May, August and November, and a weak forecast is an earlier warning.",
+    out = for_page('<p class="muted">Quarterly revenue in $ billions.</p><div style="max-width:480px">'
+                   + column_chart(ends, [("Revenue", SERIES[0], [rev[e] / 1e9 for e in ends])], money_b,
+                                  w=480, h=220, tip=money_tip, aria="Nvidia quarterly revenue, last 6 quarters") + "</div>")
+    out += line("AI spending ends up as Nvidia's sales, so any fall from one quarter to the next is a bad sign.",
                 None if gap else change < 0,
                 (f"The last two filed quarters, to {day(ends[-2])} and {day(ends[-1])}, aren't consecutive."
                  if gap else f"Revenue {moved(change)} on the quarter before.")
-                + stale(ends[-1], "Nvidia's revenue"))
+                + stale(ends[-1], "Nvidia's revenue"),
+                "Nvidia's revenue in its newest quarter is lower than in the quarter before")
     try:  # the receivables shouldn't take the revenue line down with them
         ar, ar_err = point_in_time(sec_concept(NVDA_CIK, "AccountsReceivableNetCurrent")), None
     except Exception as e:
@@ -1083,56 +1199,85 @@ def block_nvidia():
         ar, ar_err = {}, short_error(e)
         warn(f"Could not read Nvidia's receivables today ({ar_err}).")
     out += receivables_line(rev, ar, ar_err)
-    return out + source("SEC EDGAR XBRL filings (Nvidia)",
+    owed, allq = days_owed(rev, ar), list(rev)
+    rows = []
+    for p, e in list(zip([None] + allq, allq))[-HISTORY_QUARTERS:]:
+        prior = year_earlier(rev, e)
+        rows.append([e, f"{rev[e] / 1e9:,.2f}", pct((rev[e] / rev[p] - 1) * 100) if p and consecutive([p, e]) else "n/a",
+                     pct((rev[e] / prior - 1) * 100) if prior else "n/a",
+                     f"{ar[e] / 1e9:,.2f}" if e in ar else "", f"{owed[e]:.1f}" if e in owed else ""])
+    out += background(
+        "A fall in Nvidia's revenue means the buyers of AI chips are slowing down. Nvidia also forecasts the next quarter's "
+        "revenue when it reports in late February, May, August and November, and a weak forecast is an earlier warning than "
+        "anything in this section.",
+        "Days of sales owed is what customers owed Nvidia at the end of a quarter, divided by that quarter's revenue, times "
+        "the days in the quarter. Slower payment can mean Nvidia is giving buyers more time to keep sales going, which is a "
+        "form of lending. It can also just mean sales bunched up at the end of the quarter, so check the 10-Q. A quarter is "
+        f"compared with the {DSO_LOOKBACK} before it.{receivables_history(owed)}",
+        f"<p>Nvidia's last {len(rows)} quarters, with revenue and receivables in $ billions:</p>",
+        table(["Quarter ending", "Revenue", "vs the quarter before", "vs a year earlier", "Receivables",
+               "Days of sales owed"], rows))
+    return out + source("SEC filings (Nvidia)",
                         "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001045810")
 
 
 DSO_LOOKBACK = 12  # quarters: a three-year high in days of sales owed
 
 
-def receivables_line(rev, ar, err=None):
-    """Worry line for Nvidia's days of sales outstanding: receivables at quarter end ÷ the
-    quarter's revenue × days in the quarter, against its high over the previous three years."""
-    allq = list(rev)
-    dso = {e: ar[e] / rev[e] * days_between(p, e) for p, e in zip(allq, allq[1:])
-           if e in ar and consecutive([p, e])}
+def days_owed(rev, ar):
+    """{quarter end: days of sales owed}: receivables ÷ the quarter's revenue × days in the quarter."""
+    return {e: ar[e] / rev[e] * days_between(p, e) for p, e in zip(rev, list(rev)[1:])
+            if e in ar and consecutive([p, e])}
+
+
+def at_three_year_high(dso, i):
+    """Whether the i-th quarter is above the DSO_LOOKBACK before it; None when they aren't all there."""
     ends = list(dso)
+    before = ends[i - DSO_LOOKBACK:i]
+    if i < DSO_LOOKBACK or not consecutive(before + [ends[i]]):
+        return None
+    return dso[ends[i]] > max(dso[e] for e in before)
 
-    def at_high(i):  # None when the three years before aren't all there
-        before = ends[i - DSO_LOOKBACK:i]
-        if i < DSO_LOOKBACK or not consecutive(before + [ends[i]]):
-            return None
-        return dso[ends[i]] > max(dso[e] for e in before)
 
-    past = [f"{date.fromisoformat(e):%b %Y}" for i, e in enumerate(ends[:-1]) if at_high(i)]
-    rule = ("customers owe Nvidia more days of sales than at any quarter end in the previous three years, "
-            "counting receivables against the quarter's revenue. Slower payment can mean Nvidia is giving "
-            "buyers more time to keep sales going, which is a form of lending. It can also just mean sales "
-            "bunched up at the end of the quarter, so check the 10-Q.")
-    first = next((e for i, e in enumerate(ends) if at_high(i) is not None), None)
-    if past:
-        rule += (f" Since {first[:4]} it has happened in {and_list(past)}. Nvidia's revenue went on to fall "
-                 "from late 2018 and from mid-2022.")
-    last = allq[-1] if allq else None
+def receivables_history(dso):
+    """A sentence on the earlier quarters that set a three-year high, if there were any."""
+    ends = list(dso)
+    tested = [(e, at_three_year_high(dso, i)) for i, e in enumerate(ends)]
+    past = [f"{date.fromisoformat(e):%b %Y}" for e, high in tested[:-1] if high]
+    if not past:
+        return ""
+    first = next(e for e, high in tested if high is not None)
+    return (f" Since {first[:4]} a three-year high has happened in {and_list(past)}. Nvidia's revenue went on to fall "
+            "from late 2018 and from mid-2022.")
+
+
+def receivables_line(rev, ar, err=None):
+    """Warning line for Nvidia's days of sales outstanding: receivables at quarter end ÷ the
+    quarter's revenue × days in the quarter, against its high over the previous three years."""
+    dso = days_owed(rev, ar)
+    ends = list(dso)
+    rule = ("A new three-year high can mean Nvidia is giving customers longer to pay, or only that sales came late in the "
+            "quarter.")
+    test = f"Nvidia's days of sales owed are higher than at each of the {DSO_LOOKBACK} quarter ends before"
+    last = list(rev)[-1] if rev else None
     if err or last not in dso:
         return line(rule, None, f"Nvidia's receivables couldn't be read today ({esc(err)})." if err
-                    else f"Nvidia hasn't filed receivables for the quarter to {day(last)}.")
+                    else f"Nvidia hasn't filed receivables for the quarter to {day(last)}.", test)
     i = len(ends) - 1
-    verdict = at_high(i)
+    verdict = at_three_year_high(dso, i)
     if verdict is None:
-        return line(rule, None, "A quarter is missing from the last three years of figures.")
-    before = ends[i - DSO_LOOKBACK:i]
-    high = max(before, key=dso.get)
+        return line(rule, None, "A quarter is missing from the last three years of figures.", test)
+    high = max(ends[i - DSO_LOOKBACK:i], key=dso.get)
     return line(rule, verdict,
-                f"Customers owed {dso[last]:.1f} days of sales on {day(last)}, against {dso[ends[i - 1]]:.1f} a "
-                f"quarter earlier. The previous three-year high was {dso[high]:.1f}, on {day(high)}.")
+                f"Customers owed {dso[last]:.1f} days of sales on {day(last)}. The previous three-year high was "
+                f"{dso[high]:.1f}, on {day(high)}.", test)
 
 
 NVDA_FINANCING = [  # XBRL concept, what the figure is, a short name for sentences
     ("EquitySecuritiesWithoutReadilyDeterminableFairValueAmount", "Stakes in private companies",
      "stakes in private companies"),
     ("EquitySecuritiesFvNi", "Shares in listed companies", "shares in listed companies"),
-    ("GuaranteeObligationsMaximumExposure", "Guarantees, at the most Nvidia could owe", "guarantees"),
+    ("GuaranteeObligationsMaximumExposure", "Guarantees, at the most it could owe", "guarantees"),
 ]
 
 
@@ -1141,48 +1286,35 @@ def block_nvidia_financing():
     of them its customers, and whether those stakes are gaining or losing value."""
     fetched = per_item(NVDA_FINANCING, lambda it: f"Nvidia's {it[2]}",
                        lambda it: point_in_time(sec_concept_or_empty(NVDA_CIK, it[0])))
-    rows, latest, chart, notes = [], {}, "", ""
+    rows, latest, notes, kept = [], {}, "", {}
     for (concept, what, short), series, err in fetched:
-        if err:
-            rows.append([esc(what), not_available(err), "n/a", "n/a"])
+        rows.append(["Nvidia", esc(what)] + then_and_now(series, err))
+        if err or not series:
             continue
-        if not series:
-            rows.append([esc(what), "not reported", "n/a", "n/a"])
-            continue
+        kept[concept] = series
         last = list(series)[-1]
         latest[concept] = (last, series[last])
-        # The figure nearest a year back; the guarantees aren't tagged every quarter, hence the wide window.
-        earlier = [(e, v) for e, v in series.items() if 250 <= days_between(e, last) <= 460]
-        prev = min(earlier, key=lambda ev: abs(days_between(ev[0], last) - 365)) if earlier else None
         note = stale(last, f"Nvidia's {short}", 400)
         notes = notes or note
-        rows.append([esc(what), f"${series[last] / 1e9:,.1f}B ({esc(last)})",
-                     f"${prev[1] / 1e9:,.1f}B ({esc(prev[0])})" if prev else "n/a",
-                     (f"×{series[last] / prev[1]:.1f}" if prev and prev[1] > 0 else "n/a") + (" *" if note else "")])
-        ends = list(series)[-6:]
-        if concept == NVDA_FINANCING[0][0] and len(ends) > 1 and consecutive(ends):
-            chart = ('<p class="muted">Nvidia\'s stakes in private companies at each quarter end, in $ '
-                     'billions.</p><div style="max-width:480px">'
-                     + column_chart(ends, [("Stakes in private companies", SERIES[0], [series[e] / 1e9 for e in ends])],
-                                    money_b, w=480, h=220, tip=money_tip,
-                                    aria="Nvidia's stakes in private companies, last six quarters") + "</div>")
-    out = chart + table(["What Nvidia's filings tag", "Latest", "About a year earlier", "Change"], rows)
+        if note:
+            rows[-1][-1] += " *"
+    rows += other_guarantees()
+    out = table(["Company", "What its filings show", "Latest", "About a year earlier", "Change"], rows)
     newest = max((d for d, _ in latest.values()), default=None)
     together = sum(v for d, v in latest.values() if d == newest)
     scale = ""
     try:  # revenue only gives a sense of scale, so it shouldn't take the rest down with it
         rev = quarterly_flows(sec_concept(NVDA_CIK, "Revenues"))
         ends = list(rev)[-4:]
-        if newest and len(ends) == 4 and consecutive(ends) and sum(1 for d, _ in latest.values() if d == newest) > 1:
-            scale = (f" On {day(newest)} these came to ${together / 1e9:,.0f}B, against "
+        counted = [short for c, _, short in NVDA_FINANCING if latest.get(c, ("",))[0] == newest]  # not all have this date
+        if newest and len(ends) == 4 and consecutive(ends) and len(counted) > 1:
+            scale = (f" On {day(newest)} Nvidia's {and_list(counted)} came to ${together / 1e9:,.0f}B, against "
                      f"${sum(rev[e] for e in ends) / 1e9:,.0f}B of revenue over the last four quarters.")
     except Exception as e:
         print(f"ERROR in Nvidia revenue (for scale): {e!r}", file=sys.stderr)
-    rule = ("Nvidia reports a net loss on its investments for a quarter, meaning the companies it backs are "
-            "being marked down. Nvidia sells chips to companies it also invests in or guarantees, so some of "
-            f'its sales are paid for with its own money. <a href="{HEMPTON_URL}">John Hempton</a> says '
-            '"circular funding has almost always been bad news in finance", though he thinks this spending '
-            f"is real.{scale}")
+    rule = ("Nvidia invests in some of its customers and guarantees their leases, so it pays for part of its own sales. A "
+            "quarterly loss on those investments would mean the companies are being marked down.")
+    test = "Nvidia reported a net loss on its investments for its newest quarter"
     try:
         gains, err = quarterly_flows(sec_concept_or_empty(NVDA_CIK, "GainLossOnInvestments")), None
     except Exception as e:
@@ -1193,44 +1325,43 @@ def block_nvidia_financing():
     gain = lambda e: f"a {'loss' if gains[e] < 0 else 'gain'} of ${abs(gains[e]) / 1e9:,.1f}B"
     if not ends:
         out += line(rule, None, (f"Nvidia's investment gains and losses couldn't be read today ({esc(err)})."
-                                 if err else "Nvidia doesn't tag its investment gains and losses."))
+                                 if err else "Nvidia doesn't tag its investment gains and losses."), test)
     elif (TODAY - date.fromisoformat(ends[-1])).days > SEC_STALE_DAYS:
-        out += line(rule, None, f"The newest figure is for the quarter to {day(ends[-1])}.")
+        out += line(rule, None, f"The newest figure is for the quarter to {day(ends[-1])}.", test)
     else:
         out += line(rule, gains[ends[-1]] < 0,
                     f"Nvidia had {gain(ends[-1])} on its investments in the quarter to {day(ends[-1])}"
-                    + (f", after {gain(ends[-2])} the quarter before." if len(ends) > 1 and consecutive(ends[-2:]) else "."))
-    out += ('<p class="muted">These are Nvidia\'s own totals, not split by company, and not every company is a '
-            "customer. The guarantees cover land, power and building leases for AI data center operators if they "
-            "default. Gains include paper gains when a private company raises money at a higher price."
-            + notes.replace(" The newest", " * The newest", 1) + "</p>")
-    out += "<h4>Guarantees from Alphabet and Broadcom</h4>" + other_guarantees()
-    return out + source("SEC EDGAR XBRL filings", "https://www.sec.gov/edgar/search/")
+                    + (f", after {gain(ends[-2])} the quarter before." if len(ends) > 1 and consecutive(ends[-2:]) else "."), test)
+    cell = lambda v: "" if v is None else f"{v / 1e9:,.2f}"
+    history = joined([kept.get(c, {}) for c, *_ in NVDA_FINANCING] + [gains])[-HISTORY_QUARTERS:] if kept or gains else []
+    out += background(
+        "Nvidia sells chips to companies it also invests in or guarantees, so some of its sales are paid for with its own "
+        f'money. <a href="{HEMPTON_URL}">John Hempton</a> says "circular funding has almost always been bad news in finance", '
+        f"though he thinks this spending is real.{scale}",
+        "These are Nvidia's own totals, not split by company, and not every company is a customer. The guarantees are the most "
+        "Nvidia could owe. They cover land, power and building leases for AI data center operators if they default. Gains "
+        "include paper gains when a private company raises money at a higher price."
+        + notes.replace(" The newest", " * The newest", 1),
+        "According to Groundbreaker, Alphabet backs Fluidstack's leases for Anthropic and Broadcom stands behind the companies "
+        "that finance Anthropic's chips. Like Nvidia, they lend their own credit to deals that couldn't get it on their own, "
+        "so when their credit default swaps widen, everything they back is worth less.",
+        "<p>What Nvidia has tagged by date, in $ billions. The guarantees aren't tagged every quarter.</p>" if history else "",
+        table(["Date"] + [what for _, what, _ in NVDA_FINANCING] + ["Gain or loss on investments in the quarter"],
+              [[d] + [cell(v) for v in vs] for d, *vs in history]) if history else "")
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
 def other_guarantees():
-    """The guarantees that Alphabet and Broadcom tag the same way as Nvidia, the most each could owe."""
-    rows = []
-    for (ticker, cik, name), series, err in per_item(GUARANTORS, lambda it: f"{it[2]}'s guarantees",
-                                                      lambda it: point_in_time(sec_concept_or_empty(
-                                                          it[1], "GuaranteeObligationsMaximumExposure"))):
-        if err or not series:
-            rows.append([name, not_available(err) if err else "not reported", "n/a"])
-            continue
-        last = list(series)[-1]
-        earlier = [(e, v) for e, v in series.items() if 250 <= days_between(e, last) <= 460]
-        prev = min(earlier, key=lambda ev: abs(days_between(ev[0], last) - 365)) if earlier else None
-        rows.append([name, f"${series[last] / 1e9:,.1f}B on {esc(last)}",
-                     f"${prev[1] / 1e9:,.1f}B on {esc(prev[0])}" if prev else "n/a"])
-    return (table(["Company", "Guarantees, at the most it could owe", "About a year earlier"], rows)
-            + '<p class="muted">According to Groundbreaker, Alphabet backs Fluidstack\'s leases for Anthropic and '
-            "Broadcom stands behind the companies that finance Anthropic\'s chips. Like Nvidia, they lend their "
-            "own credit to deals that couldn\'t get it on their own, so when their credit default swaps widen, "
-            "everything they back is worth less.</p>")
+    """Table rows for the guarantees that Alphabet and Broadcom tag the same way as Nvidia, the most
+    each could owe."""
+    return [[name, "Guarantees, at the most it could owe"] + then_and_now(series, err)
+            for (_, _, name), series, err in per_item(
+                GUARANTORS, lambda it: f"{it[2]}'s guarantees",
+                lambda it: point_in_time(sec_concept_or_empty(it[1], "GuaranteeObligationsMaximumExposure")))]
 
 
 def block_backlog():
-    rows, crossed, unknown, missing, panels, dips, notes = [], [], [], [], [], [], ""
+    rows, history, crossed, unknown, missing, panels, dips, dipped, notes = [], [], [], [], [], [], [], [], ""
     fetched = per_item(BACKLOG, lambda it: f"{it[0]}'s backlog",
                        lambda it: point_in_time(sec_concept(it[1], "RevenueRemainingPerformanceObligation")))
     for (ticker, _), rpo, err in fetched:
@@ -1247,6 +1378,8 @@ def block_backlog():
             crossed.append(ticker)
         elif None in q[-2:]:
             unknown.append(ticker)
+        elif q and q[-1] < 0:
+            dipped.append(ticker)
         worst = min(((c, e) for c, e in zip(q, ends[1:]) if c is not None), default=None)
         if worst and worst[0] < 0:
             dips.append(f"{worst[0]:.1f}% at {ticker} in {date.fromisoformat(worst[1]):%B %Y}")
@@ -1254,101 +1387,123 @@ def block_backlog():
         last6 = ends[-6:]
         panels.append((ticker, last6, [rpo[e] / 1e9 for e in last6]))
         rows.append([ticker, esc(ends[-1]), pct(q[-1], True) if q else "n/a", pct(yoy, True)])
+        for e, c in list(zip(ends, [None] + q))[-HISTORY_QUARTERS:]:
+            before = year_earlier(rpo, e)
+            history.append([ticker, e, f"{rpo[e] / 1e9:,.1f}", pct(c), pct((rpo[e] / before - 1) * 100 if before else None)])
     domain = (0, max(max(v) for *_, v in panels))
-    out = ('<p class="muted">Backlog over the last six quarters in $ billions, on the same scale for each '
-           'company.</p><div class="multiples">')
-    out += "".join(f"<div><h5>{t}</h5>" + column_chart(ends, [("Backlog", SERIES[0], v)], money_b, domain,
-                                                      tip=money_tip, aria=f"{t} contract backlog, last six quarters")
-                   + "</div>" for t, ends, v in panels) + "</div>"
+    out = for_page('<p class="muted">In $ billions, by quarter.</p><div class="multiples">'
+                   + "".join(f"<div><h5>{t}</h5>" + column_chart(
+                       ends, [("Backlog", SERIES[0], v)], money_b, domain, tip=money_tip,
+                       aria=f"{t} contract backlog, last six quarters") + "</div>" for t, ends, v in panels) + "</div>")
     out += table(["Company", "Latest quarter", "vs the quarter before", "vs a year earlier"], rows)
     out += line(
-        "backlog at any of these companies is lower than a year earlier, or has fallen two quarters running. Backlog "
-        "is work customers have signed for but not yet received. Much of it is reportedly computing power "
-        "promised to OpenAI and Anthropic, like OpenAI's $300B deal with Oracle, so a lasting fall can mean "
-        "those deals are being cut back. CoreWeave's backlog also secures its GPU loans. One quarter's dip "
-        "isn't enough, since backlog shrinks as work is delivered. The biggest one-quarter falls so far were "
-        f"{and_list(dips)}.",
+        "Backlog is work customers have signed for but not yet received. One dip is normal, but two in a row or a fall from a "
+        "year earlier isn't.",
         True if crossed else (None if unknown or missing else False),
         (f"Backlog is down on a year earlier, or has fallen two quarters running, at {and_list(crossed)}."
          if crossed else "")
+        + (f" Backlog dipped in the latest quarter at {and_list(dipped)}." if dipped else "")
         + (f" A quarter is missing from {and_list(unknown)}'s latest figures." if unknown else "")
-        + unavailable(missing) + notes)
-    return out + source("SEC EDGAR XBRL filings, remaining performance obligations",
-                        "https://www.sec.gov/edgar/search/")
+        + unavailable(missing) + notes,
+        "any one company's backlog is lower than a year earlier, or fell in each of its last two quarters")
+    out += background(
+        "Much of this backlog is reportedly computing power promised to OpenAI and Anthropic, like OpenAI's $300B deal with "
+        "Oracle, so a lasting fall can mean those deals are being cut back. CoreWeave's backlog also secures its GPU loans.",
+        "The figure is each company's remaining performance obligation, the part of its signed contracts it hasn't yet "
+        "recorded as revenue. It covers all of a company's business, not only AI. One quarter's dip isn't "
+        "enough for a warning, since backlog shrinks as work is delivered."
+        + (f" The biggest one-quarter falls so far were {and_list(dips)}." if dips else ""),
+        f"<p>Up to {HISTORY_QUARTERS} quarters for each company:</p>",
+        table(["Company", "Quarter ending", "Backlog ($B)", "vs the quarter before", "vs a year earlier"], history))
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
 def block_commitments():
-    rows = []
+    brief, rows, history = [], [], []
     fetched = per_item(COMMITMENTS, lambda it: f"{it[0]}'s commitments",
                        lambda it: point_in_time(sec_concept_or_empty(it[1], it[2])))
     for (ticker, _, _, what), series, err in fetched:
-        if err:
-            rows.append([ticker, esc(what), not_available(err), "n/a", "n/a"])
-            continue
-        if not series:
-            rows.append([ticker, esc(what), "not reported", "n/a", "n/a"])
+        if err or not series:
+            state = not_available(err) if err else "not reported"
+            brief.append([ticker, esc(what), state, "n/a"])
+            rows.append([ticker, esc(what), state, "n/a", "n/a"])
             continue
         last = list(series)[-1]
         earlier = [(e, v) for e, v in series.items() if 300 <= days_between(e, last) <= 460]
         prev = earlier[-1] if earlier else None
         note = stale(last, f"{ticker}'s commitments", 400)  # some are tagged only once a year
+        change = (f"×{series[last] / prev[1]:.1f}" if prev and prev[1] > 0 else "n/a") + (" *" if note else "")
+        brief.append([ticker, esc(what), f"${series[last] / 1e9:,.0f}B ({esc(last)})", change])
         rows.append([ticker, esc(what), f"${series[last] / 1e9:,.1f}B ({esc(last)})",
-                     f"${prev[1] / 1e9:,.1f}B ({esc(prev[0])})" if prev else "n/a",
-                     (f"×{series[last] / prev[1]:.1f}" if prev and prev[1] > 0 else "n/a") + (" *" if note else "")])
-    out = table(["Company", "What the filing says it is", "Latest", "About a year earlier", "Change"], rows)
-    out += no_line(
-        "These are payments the companies have committed to that aren't on their balance sheets as debt, such "
-        "as leases on data centers that haven't started yet and long-term supply deals. Ares counts about $3 "
-        "trillion of them at the eight biggest AI companies. Each company tags something different, so compare "
-        "each with its own past. Microsoft and Amazon don't tag a comparable figure, and some of Alphabet's, "
-        "Oracle's and Nvidia's commitments only appear in the text of their filings. Worry if they keep "
-        "growing much faster than cash flow.")
-    return out + source("SEC EDGAR XBRL filings", "https://www.sec.gov/edgar/search/")
+                     f"${prev[1] / 1e9:,.1f}B ({esc(prev[0])})" if prev else "n/a", change])
+        history += [[ticker, e, f"{v / 1e9:,.2f}"] for e, v in list(series.items())[-HISTORY_QUARTERS:]]
+    out = for_page(table(["Company", "What it is", "Latest", "Change over a year"], brief))
+    out += for_llms(table(["Company", "What the filing says it is", "Latest", "About a year earlier", "Change"], rows))
+    out += no_line("The companies have promised to pay these amounts, but they don't appear as debt on their balance sheets. "
+                   "There's no set warning level.")
+    out += background(
+        "These include leases on data centers that haven't started yet and long-term supply deals. Ares counts about $3 "
+        "trillion of them at the eight biggest AI companies. There's no warning level for this one. The sign to look for is "
+        "commitments that keep growing much faster than cash flow.",
+        "Each company tags something different, so compare each with its own past and not with the others. Microsoft and "
+        "Amazon don't tag a comparable figure, and some of Alphabet's, Oracle's and Nvidia's commitments only appear in the "
+        "text of their filings, where this page can't read them. * marks a figure that hasn't been updated for over a year.",
+        "<p>Every figure tagged so far, in $ billions:</p>" if history else "",
+        table(["Company", "Date", "Commitments ($B)"], history) if history else "")
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
 def gpu_other_ways(slug, name, on_demand):
-    """One GPU's row in the table of other ways to rent it, and what the spot line needs:
-    (row, 13-week change in the spot price or None, worst such change so far or None)."""
-    since = [w for w in gpu_weekly(slug, "SPOT") if w[0] >= GPU_START.isoformat()]
-    if not since:
-        return [name, "no spot listings", "n/a", "n/a", "n/a", "n/a"], None, None
-    week, price, sellers = since[-1]
-    last = date.fromisoformat(week)
-    c13 = gpu_change(since, last, 13, GPU_SPOT_MIN_SELLERS)
-    past = [gpu_change(since, date.fromisoformat(d), 13, GPU_SPOT_MIN_SELLERS) for d, _, _ in since]
-    worst = min((c for c in past if c is not None), default=None)
-    share = f"{price / on_demand[week] * 100:.0f}%" if on_demand.get(week) else "n/a"
-    year = gpu_weekly(slug, "RESERVATION", "12")
+    """One GPU's spot and one-year prices: {row (for llms.txt), price, reserved, change (over 13 weeks,
+    or None), worst (the worst such change so far, or None), spot and year ([(week, price, sellers)])}."""
+    since = lambda weeks: [w for w in weeks if w[0] >= GPU_START.isoformat()]
+    spot, year = since(gpu_weekly(slug, "SPOT")), since(gpu_weekly(slug, "RESERVATION", "12"))
+    out = dict(row=[name, "no spot listings", "n/a", "n/a", "n/a"], price="none", reserved="n/a", change=None, worst=None,
+               spot=spot, year=year)
     reserved = "n/a"
-    if year and on_demand.get(year[-1][0]):
-        reserved = f"${year[-1][1]:.2f}, {year[-1][1] / on_demand[year[-1][0]] * 100:.0f}% of on-demand"
-    bad = c13 is not None and c13 <= -GPU_SPOT_DROP_13W_PCT
-    return ([name, f"${price:.2f} from {sellers} sellers", share,
-             f'<span class="bad">{pct(c13)}</span>' if bad else pct(c13) if c13 is not None else "too few sellers in some weeks",
-             pct(worst), reserved], c13, worst)
+    if year:
+        out["reserved"] = reserved = f"${year[-1][1]:.2f}"
+        if on_demand.get(year[-1][0]):
+            reserved += f", {year[-1][1] / on_demand[year[-1][0]] * 100:.0f}% of on-demand"
+    if spot:
+        week, price, sellers = spot[-1]
+        changes = [gpu_change(spot, date.fromisoformat(d), 13, GPU_SPOT_MIN_SELLERS) for d, _, _ in spot]
+        share = f"{price / on_demand[week] * 100:.0f}%" if on_demand.get(week) else "n/a"
+        c13 = changes[-1]
+        bad = c13 is not None and c13 <= -GPU_SPOT_DROP_13W_PCT
+        shown = f'<span class="bad">{pct(c13)}</span>' if bad else pct(c13) if c13 is not None else "too few sellers"
+        out.update(price=f"${price:.2f}", change=c13, shown=shown, worst=min((c for c in changes if c is not None), default=None))
+        out["row"] = [name, f"${price:.2f} from {sellers} sellers", share, shown, pct(out["worst"])]
+    out["row"].append(reserved)
+    return out
 
 
 def block_gpu_prices():
-    rows, crossed, lines, worst_text, missing = [], [], [], [], []
-    spot_rows, spot_crossed, spot_worst, spot_thin = [], [], [], []
+    brief, rows, crossed, lines, changes, worst_text, missing, weekly = [], [], [], [], [], [], [], []
+    spot_rows, spot_crossed, spot_changes, spot_worst, spot_thin = [], [], [], [], []
     fetched = per_item(GPU_MODELS, lambda it: f"{it[1]} rental prices",
                        lambda it: [w for w in gpu_weekly(it[0]) if w[0] >= GPU_START.isoformat()])
     for i, ((slug, name), weeks, err) in enumerate(fetched):
         if err or len(weeks) < 2:
             missing.append(name)
+            brief.append([name, not_available(err)] + ["n/a"] * 4)
             rows.append([name, not_available(err), "n/a", "n/a", "n/a", "n/a", "n/a"])
             continue
         try:  # the spot prices shouldn't take the on-demand line down with them
-            row, spot13, worst_spot = gpu_other_ways(slug, name, {w: p for w, p, _ in weeks})
+            other = gpu_other_ways(slug, name, {w: p for w, p, _ in weeks})
         except Exception as e:
             print(f"ERROR in {name} spot prices: {e!r}", file=sys.stderr)
             warn(f"Could not read {name} spot prices today ({short_error(e)}).")
-            row, spot13, worst_spot = [name, not_available()] + ["n/a"] * 4, None, None
-        spot_rows.append(row)
+            other = dict(row=[name, not_available()] + ["n/a"] * 4, price=not_available(), reserved="n/a", change=None,
+                         worst=None, spot=[], year=[])
+        spot_rows.append(other["row"])
+        spot13, worst_spot = other["change"], other["worst"]
         if spot13 is None:
             spot_thin.append(name)
-        elif spot13 <= -GPU_SPOT_DROP_13W_PCT:
-            spot_crossed.append(name)
+        else:
+            spot_changes.append(spot13)
+            if spot13 <= -GPU_SPOT_DROP_13W_PCT:
+                spot_crossed.append(name)
         if worst_spot is not None:
             spot_worst.append(f"{worst_spot:+.1f}% for {name}")
         lines.append((name, SERIES[i], [(w, p) for w, p, _ in weeks]))
@@ -1359,62 +1514,79 @@ def block_gpu_prices():
             return (avg(j) / avg(j - n) - 1) * 100 if j - n >= GPU_AVG_WEEKS - 1 else None
 
         c13 = change(13)
-        if c13 is not None and c13 <= -GPU_DROP_13W_PCT:
-            crossed.append(name)
+        if c13 is not None:
+            changes.append(c13)
+            if c13 <= -GPU_DROP_13W_PCT:
+                crossed.append(name)
         worst = min((change(13, j) for j in range(13 + GPU_AVG_WEEKS - 1, len(weeks))), default=None)
         if worst is not None:
             worst_text.append(f"{worst:+.1f}% for {name}")
         mix = ", a big change from the week before" if abs(providers - weeks[-2][2]) > 0.2 * weeks[-2][2] else ""
+        shown = f'<span class="bad">{pct(c13)}</span>' if name in crossed else pct(c13)
+        brief.append([name, f"${price:.2f}", shown, other["price"], other.get("shown", "n/a"), other["reserved"]])
         rows.append([
-            name, f"${price:.2f}", f"{esc(week)}, {providers} providers{mix}",
-            pct(change(4)),
-            f'<span class="bad">{pct(c13)}</span>' if name in crossed else pct(c13),
+            name, f"${price:.2f}", f"{esc(week)}, {providers} providers{mix}", pct(change(4)), shown,
             pct(worst), pct((avg(len(weeks) - 1) / avg(GPU_AVG_WEEKS - 1) - 1) * 100),
         ])
-    out = legend([(esc(n), c) for n, c, _ in lines])
-    out += ('<p class="muted">The weekly median advertised price to rent one GPU on demand, in dollars per hour. '
-            'Sold-out listings are left out, and the median shifts as providers come and go. Fewer than 10 providers '
-            'listed the B300 before August 10, 2026, so its prices before then are less reliable.</p>')
+        by = [{w: (p, n) for w, p, n in series} for series in (weeks, other["spot"], other["year"])]
+        weekly += [[name, w] + [x for s in by for x in ((f"{s[w][0]:.2f}", s[w][1]) if w in s else ("", ""))]
+                   for w in sorted(set().union(*by))]
     fmt = lambda v, tick=False: f"${v:.0f}" if tick else f"${v:.2f}"
-    out += (f'<div class="wide">{line_chart(lines, fmt, aria="Weekly median GPU rental prices")}</div>'
-            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria="Weekly median GPU rental prices")}</div>')
-    out += table(["GPU", "Latest weekly median ($/hour)", "Week", "4-week change", "13-week change",
-                  "Worst 13-week change", f"Change since {day(GPU_START)}"], rows)
+    out = for_page(
+        '<p class="muted">The median price to rent one GPU on demand, in dollars per hour. Fewer than 10 providers listed '
+          "the B300 before August 10, 2026, so its early prices are less reliable.</p>"
+        + f'<div class="wide">{line_chart(lines, fmt, aria="Weekly median GPU rental prices")}</div>'
+        + f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria="Weekly median GPU rental prices")}</div>'
+        + table(["$ per hour", "On demand", "13-week change", "Spot", "13-week change", "Reserved for a year"], brief))
+    out += for_llms(table(["GPU", "Latest weekly median ($/hour)", "Week", "4-week change", "13-week change",
+                           "Worst 13-week change", f"Change since {day(GPU_START)}"], rows))
+    ranged = lambda kind, v: (f"The {kind} price changed by {v[0]:+.1f}% over 13 weeks." if len(v) == 1 else
+                              f"Changes in {kind} prices over 13 weeks run from {min(v):+.1f}% to {max(v):+.1f}%." if v else "")
     out += line(
-        f"the {GPU_AVG_WEEKS}-week average on-demand price falls {GPU_DROP_13W_PCT}% or more over 13 weeks. "
-        "Averages are used because single weeks jump around when listings sell out. Since "
-        f"{day(GPU_START)}, when the price data became automated, the worst 13-week changes were "
-        f"{and_list(worst_text)}. Falling rents mean the chips backing GPU loans are losing value faster than "
-        "lenders expected. Ares notes that H100 rents fell from about $8.50 an hour to $3.00 between 2023 and "
-        "2025, and Nvidia now brings out a new generation of chips about every year.",
+        f"A fall of {GPU_DROP_13W_PCT}% over 13 weeks would mean the chips behind GPU loans are losing value quickly.",
         True if crossed else (None if missing else False),
-        (f"The price fell {GPU_DROP_13W_PCT}% or more over 13 weeks for {and_list(crossed)}." if crossed else "")
-        + unavailable(missing))
+        (f"The on-demand price fell {GPU_DROP_13W_PCT}% or more over 13 weeks for {and_list(crossed)}."
+         if crossed else ranged("on-demand", changes)) + unavailable(missing),
+        f"any GPU's average on-demand price over the last {GPU_AVG_WEEKS} weeks is {GPU_DROP_13W_PCT}% or more below its "
+        f"average over the {GPU_AVG_WEEKS} weeks ending 13 weeks earlier")
     if spot_rows:
-        out += ("<h4>Spot and reserved prices</h4>"
-                '<p class="muted">Spot capacity is rented by the hour with no commitment and can be taken back at '
-                "any time, so it's what providers couldn't sell any other way. Reserved means a one-year "
-                "commitment.</p>")
-        out += table(["GPU", "Latest weekly spot median ($/hour)", "Spot as % of on-demand", "13-week change",
-                      "Worst 13-week change", "Reserved for a year"], spot_rows)
-        compared = len(spot_rows) - len(spot_thin)
+        out += for_llms("<h4>Spot and reserved prices</h4>" + table(
+            ["GPU", "Latest weekly spot median ($/hour)", "Spot as % of on-demand", "13-week change",
+             "Worst 13-week change", "Reserved for a year"], spot_rows))
         out += line(
-            f"the {GPU_AVG_WEEKS}-week average spot price of any of these falls {GPU_SPOT_DROP_13W_PCT}% or more "
-            "over 13 weeks. Spare capacity shows up in spot prices first. "
-            f'<a href="{HEMPTON_URL}">John Hempton</a>\'s argument is that computing power is expensive to build, '
-            "cheap to run and much the same whoever sells it, so once there's more than buyers want, the price "
-            "falls toward the cost of running it. He thinks today's shortage will be over within two years at "
-            f"the rate things are being built. Weeks with fewer than {GPU_SPOT_MIN_SELLERS} sellers aren't counted."
-            + (f" Since {day(GPU_START)}, the worst 13-week changes were {and_list(spot_worst)}." if spot_worst else ""),
-            True if spot_crossed else (False if compared else None),
+            f"Spare capacity shows up in spot prices first. They swing more, so the limit is a fall of {GPU_SPOT_DROP_13W_PCT}%.",
+            True if spot_crossed else (False if spot_changes else None),
             (f"The spot price fell {GPU_SPOT_DROP_13W_PCT}% or more over 13 weeks for {and_list(spot_crossed)}."
-             if spot_crossed else "")
+             if spot_crossed else ranged("spot", spot_changes))
             + (f" The 13-week change isn't shown for {and_list(spot_thin)}, which had fewer than {GPU_SPOT_MIN_SELLERS} "
-               "spot sellers in some of the weeks compared." if spot_thin else ""))
+               "spot sellers in some of the weeks compared." if spot_thin else ""),
+            f"any GPU's average spot price over the last {GPU_AVG_WEEKS} weeks is {GPU_SPOT_DROP_13W_PCT}% or more below its "
+            f"average over the {GPU_AVG_WEEKS} weeks ending 13 weeks earlier, with {GPU_SPOT_MIN_SELLERS} or more sellers in "
+            "every one of those weeks")
+    out += background(
+        "These are advertised prices to rent one GPU for an hour. On demand means no commitment. Spot capacity also has no "
+        "commitment but can be taken back at any time, so it's what providers couldn't sell any other way. Reserved means a "
+        "one-year commitment. Each provider counts once in a week's median, sold-out listings are left out, and the current "
+        "week is left out until it's complete. The median shifts as providers come and go, so the tables give the number "
+        "of providers.",
+        f"Changes compare averages over {GPU_AVG_WEEKS} weeks, because single weeks jump around when listings sell out. Since "
+        f"{day(GPU_START)}, when the price data became automated, the worst 13-week changes in on-demand prices were "
+        f"{and_list(worst_text) or 'not available'}. Spot prices are only compared when every week in both averages had at "
+        f"least {GPU_SPOT_MIN_SELLERS} sellers."
+        + (f" The worst 13-week changes in spot prices were {and_list(spot_worst)}." if spot_worst else "")
+        + " Fewer than 10 providers listed the B300 before August 10, 2026, so its prices before then are less reliable.",
+        "Falling rents mean the chips backing GPU loans are losing value faster than lenders expected. Ares notes that H100 "
+        "rents fell from about $8.50 an hour to $3.00 between 2023 and 2025, and Nvidia now brings out a new generation of "
+        f'chips about every year. <a href="{HEMPTON_URL}">John Hempton</a>\'s argument is that computing power is expensive '
+        "to build, cheap to run and much the same whoever sells it, so once there's more than buyers want, the price falls "
+        "toward the cost of running it. He thinks today's shortage will be over within two years at the rate things are "
+        "being built.",
+        "<p>Weekly medians in dollars per hour, with how many providers each is based on:</p>",
+        table(["GPU", "Week of", "On demand", "Providers", "Spot", "Spot sellers", "Reserved for a year",
+               "Providers reserving for a year"], weekly))
     return out + (
-        '<p class="muted">Source: <a href="https://getdeploying.com/dataset/gpu-prices">GetDeploying\'s GPU '
-        'rental prices</a>, licensed <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. '
-        "Each provider counts once, and the current week is left out until it's complete.</p>")
+        '<p class="muted">Source: <a href="https://getdeploying.com/dataset/gpu-prices">GetDeploying</a>, licensed '
+        '<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></p>')
 
 
 # ---------- size of the build-out ----------
@@ -1480,7 +1652,7 @@ def block_buildout():
         if i == 0:  # the line is drawn on the broad measure
             high = max(pts[-9:], key=lambda p: p[1])
             verdict = high[1] - v >= BUILDOUT_DROP_PTS
-            detail = (f"It was {v:.2f}% of GDP in {quarter_name(d)}, " + ("its highest in two years."
+            detail = (f"Investment was {v:.2f}% of GDP in {quarter_name(d)}, " + ("its highest in two years."
                       if high[0] == d else f"{high[1] - v:.2f} points below its two-year high of {high[1]:.2f}% "
                       f"in {quarter_name(high[0])}."))
             past = [e for e in drop_episodes(pts, BUILDOUT_DROP_PTS) if e[1] != d]
@@ -1491,25 +1663,29 @@ def block_buildout():
                        + and_list(f"from {quarter_name(a)} to {quarter_name(b)}" for a, b, _ in past)
                        + f", with the deepest fall {max(x for *_, x in past):.2f} points.")
     fmt = lambda v, tick=False: f"{v:.0f}%" if tick else f"{v:.1f}%"
-    out = legend([(esc(n), c) for n, c, _ in lines])
-    out += ('<p class="muted">US business investment in computers, communications equipment and software as a '
-            "share of GDP, every quarter since 1990.</p>")
+    out = for_page('<p class="muted">US business investment in computers, communications equipment and software as a share of '
+                   "GDP, with computers on their own below.</p>")
     aria = "US investment in computers, communications equipment and software as a share of GDP since 1990"
     dates = dict(when=quarter_name, head="Quarter", cell=quarter_name)
     out += (f'<div class="wide">{line_chart(lines, fmt, years=5, aria=aria, **dates)}</div>'
             f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, years=10, aria=aria, **dates)}</div>')
-    out += table(["Investment as % of GDP", "Latest", "A year earlier", "Peak of the 1990s boom",
-                  "Change since that peak"], rows)
+    out += for_llms(table(["Investment as % of GDP", "Latest", "A year earlier", "Peak of the 1990s boom",
+                           "Change since that peak"], rows))
     out += line(
-        "investment in computers, communications equipment and software drops "
-        f"{BUILDOUT_DROP_PTS} points of GDP or more below its two-year high, which would mean the build-out has "
-        f'turned.{history} <a href="{HEMPTON_URL}">John Hempton</a> compares the AI boom with the fiber optic '
-        'boom of the late 1990s, which changed the world even though "more or less every penny that was ever '
-        'invested in fiber optics went to zero". These are economy-wide figures, so they move slowly and '
-        "confirm a downturn more than predict one.",
-        verdict, (detail or unavailable(missing[:1])) + notes)
-    return out + source("US Bureau of Economic Analysis national accounts, via FRED",
-                        "https://fred.stlouisfed.org/series/A679RC1Q027SBEA")
+        f"A drop of {BUILDOUT_DROP_PTS} points of GDP from the two-year high would mean the build-out has turned. These "
+        "figures cover the whole economy, so they move slowly.",
+        verdict, (detail or unavailable(missing[:1])) + notes,
+        f"investment in computers, communications equipment and software is {BUILDOUT_DROP_PTS} points of GDP or more below "
+        "its highest share in the newest quarter and the eight before it")
+    out += background(
+        "This is private investment in computers, communications equipment and software from the national accounts, divided "
+        "by GDP. Both are seasonally adjusted yearly rates. The chart's second line is computers and their peripherals "
+        "alone. The figures come out about a month after a quarter ends and are revised later.",
+        f"A fall counts when the share is {BUILDOUT_DROP_PTS} points or more below its high of that quarter and the eight "
+        f"before it.{history} These are economy-wide figures, so they confirm a downturn more than predict one.",
+        f'<a href="{HEMPTON_URL}">John Hempton</a> compares the AI boom with the fiber optic boom of the late 1990s, which '
+        'changed the world even though "more or less every penny that was ever invested in fiber optics went to zero".')
+    return out + source("US Bureau of Economic Analysis, via FRED", "https://fred.stlouisfed.org/series/A679RC1Q027SBEA")
 
 
 # ---------- businesses using AI ----------
@@ -1608,9 +1784,9 @@ def block_adoption():
     lines = [("Now", SERIES[0], use)] + ([("Expected", SERIES[1], soon)] if len(soon) > 1 else [])
     fmt = lambda v, tick=False: f"{v:.0f}%" if tick else f"{v:.1f}%"
     when = lambda d: f"survey ending {d}"
-    out = legend([("Used AI in the last two weeks", SERIES[0])]
-                 + ([("Expect to be using AI in six months", SERIES[1])] if len(soon) > 1 else []))
-    out += '<p class="muted">The share of US businesses answering yes in each two-week Census survey.</p>'
+    out = for_page(legend([("Used AI in the last two weeks", SERIES[0])]
+                          + ([("Expect to be using AI in six months", SERIES[1])] if len(soon) > 1 else []))
+                   + '<p class="muted">The share of US businesses answering yes.</p>')
     aria = "Share of US businesses using AI, by survey"
     dates = dict(when=when, head="Survey ending")
     out += (f'<div class="wide">{line_chart(lines, fmt, aria=aria, **dates)}</div>'
@@ -1621,8 +1797,8 @@ def block_adoption():
     if len(soon) > 1:
         rows.append(["Expect to be using AI in six months", f"{soon[-1][1]:.1f}% on {esc(soon[-1][0])}",
                      back(soon), f"{soon[0][1]:.1f}% on {esc(soon[0][0])}"])
-    out += table(["Share of US businesses", "Latest", "About three months earlier", "First survey with this question"],
-                 rows)
+    out += for_llms(table(["Share of US businesses", "Latest", "About three months earlier",
+                           "First survey with this question"], rows))
     crossed, detail = None, ""
     if old:
         detail = f"The newest survey ended on {day(last_day)}, which is unusually old."
@@ -1632,27 +1808,35 @@ def block_adoption():
         now = st.mean(v for _, v in use[-3:])
         then = st.mean(v for _, v in use[-3 - ADOPTION_BACK:-ADOPTION_BACK])
         crossed = now <= then
-        detail = (f"The last three surveys, to {day(last_day)}, averaged {now:.1f}%, against {then:.1f}% for the "
-                  f"three to {day(use[-1 - ADOPTION_BACK][0])}.")
+        detail = f"The last three surveys averaged {now:.1f}%, against {then:.1f}% about three months earlier."
     out += line(
-        "the share of businesses using AI stops rising, so that the last three surveys average no more than "
-        f'three surveys three months earlier. <a href="{HEMPTON_URL}">John Hempton</a> thinks the spending '
-        "only pays off if AI replaces a big chunk of the wage bill, and doubts it can spread through businesses "
-        "fast enough. AI can only take over a job once the people doing it have shown it how, and they have "
-        "little reason to. If use stalls while spending keeps climbing, the revenue isn't coming.",
-        crossed, detail)
+        "The spending only pays off if businesses keep taking up AI, so this share should keep rising.",
+        crossed, detail,
+        f"the last three surveys average no more than the three that ended {ADOPTION_BACK} surveys earlier")
     headcount = {a: v for (q, a), v in answers.items() if BTOS_HEADCOUNT.search(q)}
     surveys = sorted(s for s in headcount.get("Decreased", {}) if s in headcount.get("Increased", {}) and s in ends)
     jobs = ""
     if surveys:
         s = surveys[-1]
-        jobs = (f" In the survey to {day(ends[s])}, {headcount['Decreased'][s]:.1f}% of businesses said AI had "
+        jobs = (f"In the survey to {day(ends[s])}, {headcount['Decreased'][s]:.1f}% of businesses said AI had "
                 f"cut their headcount over the past six months and {headcount['Increased'][s]:.1f}% said it had "
                 "raised it.")
-    out += ('<p class="muted">Single surveys wobble, which is why the line uses three-survey averages.'
-            + (f" The question now reads “{esc(question.split('?')[0])}?”" if question else "")
-            + jobs + "</p>")
-    return out + source("US Census Bureau, Business Trends and Outlook Survey, national estimates",
+    asked = [(q, a, max(v), v[max(v)]) for (q, a), v in answers.items() if v and re.search("intelligence", q, re.I)]
+    newest = max((s for *_, s, _ in asked), default=None)
+    out += background(
+        "The Census Bureau's Business Trends and Outlook Survey asks a panel of US businesses every two weeks. The warning "
+        "compares the average of the last three surveys with the average of three surveys "
+        f"{ADOPTION_BACK} surveys earlier, because single surveys wobble. The last one ended on {day(last_day)}."
+        + (f" The question now reads “{esc(question.split('?')[0])}?”" if question else ""),
+        f'<a href="{HEMPTON_URL}">John Hempton</a> thinks the spending only pays off if AI replaces a big chunk of the wage '
+        "bill, and doubts it can spread through businesses fast enough. AI can only take over a job once the people doing it "
+        "have shown it how, and they have little reason to. If use stalls while spending keeps climbing, the revenue isn't "
+        "coming.",
+        jobs,
+        "<p>Every question about AI in the newest survey, with the share of businesses giving each answer:</p>" if newest else "",
+        table(["Question", "Answers"], [[esc(q), ", ".join(f"{esc(a)} {v:.1f}%" for q2, a, s, v in asked if q2 == q and s == newest)]
+                                        for q in dict.fromkeys(q for q, _, s, _ in asked if s == newest)]) if newest else "")
+    return out + source("US Census Bureau, Business Trends and Outlook Survey",
                         "https://www.census.gov/hfp/btos/data_downloads")
 
 
@@ -1687,15 +1871,17 @@ def describe_episodes(name, limit, first, episodes):
 
 
 def block_spreads():
-    out_rows, crossed, history, missing = [], [], [], []
+    brief, full, above_low, crossed, history, missing, daily = [], [], [], [], [], [], []
     series = [("BAMLC0A4CBBB", "BBB corporate, the lowest investment grade", "BBB spreads", BBB_WIDENING_BP),
               ("BAMLH0A0HYM2", "High-yield corporate", "high-yield spreads", HY_WIDENING_BP)]
     for (series_id, name, short, limit), rows, err in per_item(series, lambda it: f"the {it[2][:-1]} series",
                                                                lambda it: fred_series(it[0])):
         if err:
             missing.append(short)
-            out_rows.append([name, not_available(err), "n/a", "n/a", "n/a", f"+{limit}bp"])
+            brief.append([name, not_available(err), "n/a", "n/a", f"{limit}bp"])
+            full.append([name, not_available(err), "n/a", "n/a", "n/a", f"+{limit}bp"])
             continue
+        daily.append((short, dict(rows)))
         history.append(describe_episodes(short, limit, *spread_episodes(rows, limit)))
         d, latest = rows[-1]
         if (TODAY - date.fromisoformat(d)).days > 6:
@@ -1707,21 +1893,38 @@ def block_spreads():
         above = latest - low
         if above >= limit:
             crossed.append(short)
-        widening = f"+{above:.0f}bp"
-        out_rows.append([name, f"{latest:.0f}bp on {esc(d)}", f"{month_ago:.0f}bp",
-                         f"{low:.0f}bp on {esc(low_d)}",
-                         f'<span class="bad">{widening}</span>' if above >= limit else widening,
-                         f"+{limit}bp"])
-    out = table(["Spread over Treasuries", "Latest", "30 days earlier", "One-year low", "Above that low",
-                 "Warning line"], out_rows)
+        above_low.append(f"{short} are {above:.0f}bp above their one-year low" if not above_low else
+                         f"{short} are {above:.0f}bp above theirs")
+        widening = f'<span class="bad">{above:.0f}bp</span>' if above >= limit else f"{above:.0f}bp"
+        brief.append([name, f"{latest:.0f}bp on {short_day(d)}", f"{month_ago:.0f}bp", widening, f"{limit}bp"])
+        full.append([name, f"{latest:.0f}bp on {esc(d)}", f"{month_ago:.0f}bp", f"{low:.0f}bp on {esc(low_d)}",
+                     widening, f"{limit}bp"])
+    out = for_page(table(["Spread over Treasuries", "Latest", "30 days earlier", "Above one-year low", "Warning at"], brief))
+    out += for_llms(table(["Spread over Treasuries", "Latest", "30 days earlier", "One-year low", "Above that low",
+                           "Warning at"], full))
+    reading = and_list(above_low)
     out += line(
-        f"BBB spreads rise {BBB_WIDENING_BP}bp or more above their one-year low, or high-yield spreads "
-        f"{HY_WIDENING_BP}bp or more. {' '.join(history)} These cover all corporate bonds, so they confirm "
-        "stress more than predict it.",
+        f"The limits are {BBB_WIDENING_BP}bp for BBB bonds and {HY_WIDENING_BP}bp for high yield. These spreads cover all "
+        "companies, so they confirm stress more than they predict it.",
         True if crossed else (None if missing else False),
-        (f"{and_list(crossed)[0].upper()}{and_list(crossed)[1:]} are over the line." if crossed else "") + unavailable(missing))
-    return out + source("ICE BofA option-adjusted spreads via FRED",
-                        "https://fred.stlouisfed.org/series/BAMLC0A4CBBB")
+        (f"{reading[0].upper()}{reading[1:]}." if reading else "") + unavailable(missing),
+        f"BBB spreads are {BBB_WIDENING_BP}bp or more above their lowest daily value of the last 365 days, or high-yield "
+        f"spreads are {HY_WIDENING_BP}bp or more above theirs")
+    listed = thinned(set().union(*(v for _, v in daily)))
+    out += background(
+        "A spread is the extra yearly yield investors ask for to hold company bonds instead of Treasuries. 100bp is one "
+        "percentage point. Both series are ICE BofA option-adjusted spreads that FRED publishes in percent, and this page "
+        "turns them into basis points.",
+        "The rise is measured from the lowest daily value in the 365 days up to the latest one. A spread that climbs from "
+        "a low base is a sign that lenders are getting nervous, whatever its level. " + " ".join(history)
+        + " FRED only serves the last three years of these series, and a year of that is needed to find the first low.",
+        "Ares's newsletter is about AI debt, which is spread across public bonds, private placements and "
+        "securitizations. These two series cover only public bonds, from every industry, so trouble confined to AI "
+        "borrowers would show up first in the credit default swaps and share prices in the next sections.",
+        "<p>The spreads in basis points, every day for the last 90 days and the last day of each week before that:</p>",
+        table(["Date"] + [short[0].upper() + short[1:] for short, _ in daily],
+              [[d] + [f"{v[d]:.0f}" if d in v else "" for _, v in daily] for d in listed]))
+    return out + source("ICE BofA spreads via FRED", "https://fred.stlouisfed.org/series/BAMLC0A4CBBB")
 
 
 # ---------- CDS levels reported in the news ----------
@@ -1869,14 +2072,15 @@ def block_cds_ratings():
     data = cds_data()
     bp = lambda p: cds_signal.par_spread(-math.log(1 - p) / cds_signal.HORIZON) * 1e4
     month_no = lambda d: d.year * 12 + d.month
-    rows, gaps, fallen, missing = [], [], [], []
+    brief, full, gaps, fallen, missing = [], [], [], [], []
     for ticker, (name, agency) in AGENCY_RATINGS.items():
         have = [m for m in data.get(ticker, ([],))[0] if m.median is not None and not m.unresolved]
-        full = [m for m in have if m.days >= cds_signal.MIN_DAYS]  # early in a month, use the month before
-        m = full[-1] if full else have[-1] if have else None
+        settled = [m for m in have if m.days >= cds_signal.MIN_DAYS]  # early in a month, use the month before
+        m = settled[-1] if settled else have[-1] if have else None
         if not m or month_no(TODAY) - month_no(m.month) > 1:
             missing.append(name)
-            rows.append([name, "no recent trades", "n/a", agency, "n/a", "n/a"])
+            brief.append([name, "no recent trades", agency, "n/a", "n/a"])
+            full.append([name, ticker, "no recent trades", "n/a", "n/a", agency, "n/a", "n/a"])
             continue
         spread = bp(m.median)
         a, n = NOTCHES.index(agency), implied_notch(spread)
@@ -1886,31 +2090,65 @@ def block_cds_ratings():
         if deep:
             fallen.append(name)
         gap = f"{n - a} below" if n > a else f"{a - n} above" if a > n else "none"
-        rows.append([name, f"{spread:,.0f}bp in {m.month:%b}", pct_text(m.median), agency,
-                     f'<span class="bad">{NOTCHES[n]}</span>' if deep else NOTCHES[n], gap])
+        implied = f'<span class="bad">{NOTCHES[n]}</span>' if deep else NOTCHES[n]
+        brief.append([name, f"{spread:,.0f}bp", agency, implied, gap])
+        full.append([name, ticker, f"{spread:,.0f}bp in {m.month:%b %Y}", f"{m.n} on {m.days} day{'s' * (m.days != 1)}",
+                     pct_text(m.median), agency, implied, gap])
     avg = st.mean(gaps) if gaps else None
-    out = table(["Company", "Five-year spread, latest month", "Chance of default in five years", "Agency rating",
-                 "Rating its spread trades like", "Notches below"], rows)
+    out = for_page(table(["Company", "Five-year spread", "Agency rating", "Trades like", "Notches apart"], brief))
+    out += for_llms(table(["Company", "Ticker", "Five-year spread, latest month", "Trades in that month",
+                           "Chance of default in five years", "Agency rating", "Rating its spread trades like",
+                           "Notches apart"], full))
     out += line(
-        f"the companies behind the AI build trade, on average, {NOTCH_GAP_LINE} or more notches below their "
-        f'agency ratings. Groundbreaker\'s <a href="{MARK_TO_SWAP_URL}">Mark to Swap</a> matches each company\'s '
-        "five-year spread to the rating whose typical spread is the same, the way Moody's builds its "
-        "market-implied ratings, and finds them about five notches below their ratings while the broad "
-        "investment-grade index trades a little above its own. Wall Street's broker-dealers were 4.6 notches "
-        "below in February 2007 and 6.5 by July, with their ratings unchanged. Investment grade ends at about "
-        "135bp, and a company rated investment grade that trades beyond it risks a downgrade that would force "
-        "insurers and funds to sell its debt or hold much more capital against it.",
+        f"The limit is an average of {NOTCH_GAP_LINE} notches. Wall Street's brokers were 4.6 notches below their ratings in "
+        "February 2007.",
         None if avg is None else avg >= NOTCH_GAP_LINE,
         (f"The {len(gaps)} companies with recent trades average {avg:.1f} notches below their agency ratings."
          if avg is not None else "")
         + (f" {and_list(fallen)} {'is' if len(fallen) == 1 else 'are'} rated investment grade but "
            f"{'trades' if len(fallen) == 1 else 'trade'} at BB or worse." if fallen else "")
-        + (f" {and_list(missing)} {'has' if len(missing) == 1 else 'have'} no recent trades." if missing else ""))
-    out += (f'<p class="muted">Spreads are this page\'s own estimates from DTCC trades, worked out as in the '
-            f"section above. The agency ratings are as of {day(AGENCY_AS_OF)}, from Groundbreaker's table, and "
-            "nothing here updates them, so a downgrade shows up in the news section first. The typical spread "
-            "for each rating is Groundbreaker's.</p>")
-    return out + source("DTCC public swap data, with ratings from Groundbreaker", MARK_TO_SWAP_URL)
+        + (f" {and_list(missing)} {'has' if len(missing) == 1 else 'have'} no recent trades." if missing else ""),
+        f"the companies with recent trades are, on average, {NOTCH_GAP_LINE} or more notches below their agency ratings")
+    edges = [math.sqrt(x * y) for x, y in zip(NOTCH_MEDIANS, NOTCH_MEDIANS[1:])]
+    grid = [[r, f"{mid}bp", (f"up to {edges[0]:.0f}bp" if i == 0 else f"above {edges[-1]:.0f}bp" if i == len(edges)
+                            else f"{edges[i - 1]:.0f} to {edges[i]:.0f}bp")]
+            for i, (r, mid) in enumerate(zip(NOTCHES, NOTCH_MEDIANS))]
+
+    def cell(m):
+        if m is None or m.median is None:
+            return ""
+        if m.unresolved:
+            return f"{bp(m.alt):,.0f} or {bp(m.median):,.0f}"
+        return f"{bp(m.median):,.0f}" + "*" * m.inferred + "†" * (m.days < cds_signal.MIN_DAYS)
+    months = {t: {m.month: m for m in data.get(t, ([],))[0]} for t in AGENCY_RATINGS}
+    every = sorted(set().union(*months.values()))
+    out += background(
+        f'This follows Groundbreaker\'s article <a href="{MARK_TO_SWAP_URL}">Mark to Swap</a>. It matches each company\'s '
+        "five-year credit default swap spread to the rating whose typical spread is the same, the way Moody's builds its "
+        "market-implied ratings. The article found the companies behind the AI build about five notches below their "
+        "ratings, while the broad investment-grade index traded a little above its own. Wall Street's broker-dealers "
+        "were 4.6 notches below in February 2007 and 6.5 by July, with their ratings unchanged.",
+        "Investment grade ends at about 135bp. A company rated investment grade that trades beyond that risks a downgrade "
+        "that would force insurers and funds to sell its debt or hold much more capital against it. The warning names a "
+        "company only once it trades at BB or worse, a full notch past the edge, so that one near the edge doesn't come "
+        "and go between updates.",
+        "The spreads are this page's own estimates from DTCC trades, worked out as in the section above. A company's "
+        f"latest month is used if it has at least {cds_signal.MIN_DAYS} trading days, and otherwise the newest month that "
+        "does. A company with nothing settled this month or last is left out of the average. Months in which the two "
+        "readings of a trade can't be told apart aren't used.",
+        f"The agency ratings are as of {day(AGENCY_AS_OF)}, from the article's table. Nothing updates them "
+        "automatically, so a downgrade shows up in the news sections first, and the page says so once they're more than "
+        f"{AGENCY_STALE_DAYS} days old.",
+        "<p>The typical five-year spread for each rating, from the article, and the range of spreads matched to it. The "
+        "boundary between two ratings is the geometric mean of their typical spreads.</p>",
+        table(["Rating", "Typical spread", "Spreads matched to it"], grid),
+        "<p>Each company's estimated five-year spread by month, in basis points. * means the data don't show who paid the "
+        "up-front payments and the month takes the reading that fits the months around it. † means there were fewer than "
+        f"{cds_signal.MIN_DAYS} trading days. Two figures mean the month couldn't be settled. The newest month is still "
+        "under way. An empty cell had no usable trades.</p>",
+        table(["Month"] + list(AGENCY_RATINGS),
+              [[f"{m:%Y-%m}"] + [cell(months[t].get(m)) for t in AGENCY_RATINGS] for m in every]) if every else "")
+    return out + source("DTCC swap trades, with ratings from Groundbreaker", MARK_TO_SWAP_URL)
 
 
 def block_cds():
@@ -1925,18 +2163,15 @@ def block_cds():
     top = cds_signal.nice_pd_max(peak)
     dot = "border:2px solid #2a78d6;width:6px;height:6px;border-radius:50%"
     keys = [("Monthly estimate from trades, with its 90% range", f"background:#2a78d6;{dot}"),
-            ("Month where the data don't show who paid up front, placed at the reading that fits the months "
-             "around it", f"background:#fff;{dot}")]
+            ("Less certain estimate, because the data don't show who paid", f"background:#fff;{dot}")]
     if any(s.unresolved for series, *_ in data.values() for s in series if s.median is not None):
-        keys.append(("Month that can't be settled either way, showing both readings",
+        keys.append(("Month with two possible estimates",
                      "background:#2a78d6;opacity:.25;width:8px;height:14px;border-radius:4px"))
     keys += [("Level reported in the news",
               "background:#eb6834;width:9px;height:9px;transform:rotate(45deg);border-radius:1px"),
-             ("Share price, left axis, log scale", "background:#8f8d87;height:2px")]
-    out = (legend(keys) +
-           '<p class="muted">The right axis is the chance of default within five years, on the same scale for all '
-           'three companies. Faded dots had fewer than three trading days. Hover over a point for details.</p>')
-    rows, gaps = [], []
+             ("Share price, on the left axis", "background:#8f8d87;height:2px")]
+    out = for_page(legend(keys) + '<p class="muted">The right axis is the chance of default within five years.</p>')
+    brief, rows, gaps = [], [], []
     for ticker, name in CDS_NAMES:
         try:
             closes = [(date.fromisoformat(d), c) for d, c in yahoo_closes(ticker, "2y")]
@@ -1973,10 +2208,12 @@ def block_cds():
                 + with_values(cds_signal.svg_chart(ticker, series, closes, start, today, top, marks), *values) + note)
         have = [s for s in series if s.median is not None]
         latest_news = max(reported[ticker], key=lambda r: r["date"], default=None)
-        news_cell = (f'<a href="{esc(latest_news["url"])}">{latest_news["bp"]:,.0f}bp</a> on '
-                     f'{latest_news["date"]:%b %-d} from {esc(latest_news["source"])}, or '
-                     f'{pct_text(to_pd(latest_news["bp"] / 1e4))}' if latest_news else "none found")
+        news_brief = (f'<a href="{esc(latest_news["url"])}">{latest_news["bp"]:,.0f}bp</a> on {short_day(latest_news["date"])}'
+                      if latest_news else "none found")
+        news_cell = (f'{news_brief} from {esc(latest_news["source"])}, or {pct_text(to_pd(latest_news["bp"] / 1e4))}'
+                     if latest_news else "none found")
         if not have:
+            brief.append([esc(name), "no trades", "n/a", "n/a", news_brief])
             rows.append([f"{esc(name)} ({ticker})", "no trades", "n/a", "n/a", "n/a", news_cell, "0"])
             continue
         s = have[-1]
@@ -1984,45 +2221,71 @@ def block_cds():
                   else f"{s.month:%b %Y}")
         bp = lambda p: cds_signal.par_spread(-math.log(1 - p) / cds_signal.HORIZON) * 1e4
         if s.unresolved:
-            est = f"{pct_text(s.alt)} or {pct_text(s.median)}, depending on who paid"
+            chance = f"{pct_text(s.alt)} or {pct_text(s.median)}"
+            est = f"{chance}, depending on who paid"
             spread = f"{bp(s.alt):,.0f} or {bp(s.median):,.0f}bp"
             rec = "n/a"
         else:
-            est = (f"{pct_text(s.median)}, the reading that fits the months around it" if s.inferred
-                   else pct_text(s.median) if pct_text(s.lo) == pct_text(s.hi)
-                   else f"{pct_text(s.median)}, from {pct_text(s.lo)} to {pct_text(s.hi)}")
+            chance = pct_text(s.median)
+            est = (f"{chance}, the reading that fits the months around it" if s.inferred
+                   else chance if pct_text(s.lo) == pct_text(s.hi)
+                   else f"{chance}, from {pct_text(s.lo)} to {pct_text(s.hi)}")
             spread = f"{bp(s.median):,.0f}bp"
             rec_lo, rec_hi = (by_rec.get(r) for r in cds_signal.RECOVERY_RANGE)
             rec = f"{pct_text(rec_lo)} to {pct_text(rec_hi)}" if rec_lo is not None and rec_hi is not None else "n/a"
+        brief.append([esc(name), period, chance, spread, news_brief])
         rows.append([f"{esc(name)} ({ticker})", period, est, spread, rec, news_cell, f"{s.n} on {s.days} day{'s' * (s.days != 1)}"])
     rec_lo, rec_hi = (f"{r:.0%}" for r in cds_signal.RECOVERY_RANGE)
-    out += table(["Company", "Latest month", "Chance of default in five years, with 90% range",
-                  "Five-year spread", f"At {rec_lo} to {rec_hi} recovery", "Latest level in the news", "Trades"], rows)
-    accuracy = (f"Against {len(gaps)} reported levels that weren't used to build the method, the estimate is "
-                f"typically off by {st.median(gaps) * 100:.0f}% and at most {max(gaps) * 100:.0f}%. " if gaps else "")
+    out += for_page(table(["Company", "Latest month", "Chance of default in five years", "Five-year spread",
+                           "Latest level in the news"], brief))
+    out += for_llms("<h4>Latest estimates</h4>" + table(
+        ["Company", "Latest month", "Chance of default in five years, with 90% range", "Five-year spread",
+         f"At {rec_lo} to {rec_hi} recovery", "Latest level in the news", "Trades"], rows))
     out += no_line(
-        "This is the chance of the company defaulting within five years, implied by what buyers of credit "
-        "default swaps pay for protection. It's a market price that includes a premium for risk, so the real "
-        f"chance is probably lower. It assumes lenders get back {cds_signal.R:.0%} of what they're owed, and a "
-        "lower recovery would mean a lower chance. " + accuracy +
-        "Worry if it climbs for several months running, especially if CoreWeave and Oracle climb together. "
-        "Nvidia's spread now also moves with the leases it guarantees, so it no longer shows chip demand alone.")
+        "These are the chances of default implied by what it costs to insure each company's debt. The real chances are "
+        "probably lower, because that cost includes a premium for risk."
+        + (f" The estimates are typically about {st.median(gaps) * 100:.0f}% off the levels reported in the news." if gaps else "")
+        + " There's no set warning level.")
     if problem:
         out += f'<p class="error">{esc(problem)}</p>'
+    out += background(
+        "A credit default swap pays its buyer if the company defaults, so its price shows how likely traders think that "
+        "is. There's no warning level for this one. The sign to look for is an estimate that climbs for several months "
+        "running, above all if CoreWeave and Oracle climb together. Nvidia's spread now also moves with the leases it "
+        "guarantees, so it no longer shows chip demand alone.",
+        "The estimate comes from trades that DTCC publishes under the SEC's Regulation SBSR. It uses standard US dollar "
+        f"trades on each company's own debt with {cds_signal.TENOR[0]} to {cds_signal.TENOR[1]} years left, and leaves out "
+        "index trades, changes to existing trades and obvious misprints. For each trade, the script finds the constant "
+        f"yearly default rate that matches the price, assuming lenders get back {cds_signal.R:.0%} of what they're owed and "
+        f"an interest rate of {cds_signal.RATE * 100:g}% a year. The chance of default within {cds_signal.HORIZON} years is "
+        f"then 1 - exp(-{cds_signal.HORIZON} × that rate). The default rate is close to the spread divided by "
+        f"{1 - cds_signal.R:g}, so on this page a spread of 100bp means a {pct_text(to_pd(0.01))} chance of default, 500bp "
+        f"means {pct_text(to_pd(0.05))} and 1,000bp means {pct_text(to_pd(0.1))}.",
+        "Each month's figure is the median of its trades. The 90% range comes from resampling whole trading days, and it "
+        "covers only the scatter of the trades, not doubts about the assumptions. A month with fewer than "
+        f"{cds_signal.MIN_DAYS} trading days is marked as thin.",
+        "DTCC doesn't say who paid a trade's up-front payment, so that's worked out from quoted spreads and from how "
+        "prices move around coupon dates. When neither settles it, a month takes whichever of its two readings is closer "
+        "to the months around it. That's usually easy to tell, because the two are several times apart.",
+        f"The {cds_signal.R:.0%} recovery is the market's usual convention for unsecured company debt, not an estimate for "
+        "these companies, and it matters a lot. On the trades of early December 2026, assuming 20% instead gave CoreWeave "
+        "a 51% chance of default rather than 64%, and assuming 50% gave 73%. Much of CoreWeave's borrowing is secured on "
+        "its chips and contracts, so its unsecured lenders could get back less than usual, which would make the true "
+        "implied chance lower. The interest rate hardly matters. Anything from 0% to 8% left CoreWeave between 61% and 66%.",
+        (f"The estimate was checked against {len(gaps)} levels reported in the news that weren't used to build the method. "
+         f"It was off by {st.median(gaps) * 100:.0f}% typically and {max(gaps) * 100:.0f}% at most. These are differences "
+         "in the spread, not in the chance of default. A news report is dated by when it was published, so a level that "
+         "is repeated in a later story counts again." if gaps else ""),
+        'The code is in <a href="https://github.com/barancimen/bubble/blob/main/cds/cds_signal.py">cds/cds_signal.py</a> and '
+        'the method and its checks are written up in '
+        '<a href="https://github.com/barancimen/bubble/blob/main/cds/CDS_VALIDATION.md">cds/CDS_VALIDATION.md</a>.')
     return out + (
-        '<p class="muted">Sources: <a href="https://pddata.dtcc.com/ppd/secdashboard">DTCC\'s public swap '
-        "data</a>, the press reports marked on each chart, and Yahoo Finance. The estimate uses standard US "
-        "dollar trades on each company's own debt with four and a half to five and a half years left, leaving "
-        "out index trades, changes to existing trades and obvious misprints. DTCC doesn't say who paid a trade's "
-        "up-front payment, so that's worked out from quoted spreads and from how prices move around coupon "
-        "dates. When neither settles it, a month takes whichever of its two readings is closer to the months "
-        "around it, which is easy to tell because the two are usually several times apart. The method and its "
-        "checks are in "
-        "cds/CDS_VALIDATION.md.</p>")
+        '<p class="muted">Sources: <a href="https://pddata.dtcc.com/ppd/secdashboard">DTCC swap trades</a>, press reports '
+        "and Yahoo Finance</p>")
 
 
 def block_weak_borrowers():
-    rows, row_of, moves, ends, missing = [], {}, {}, {}, []
+    rows, row_of, moves, ends, missing, prices = [], {}, {}, {}, [], {}
     landlords = dict(LANDLORDS)
     tickers = WEAK_BORROWERS + ["QQQ"] + list(landlords)
     for ticker, series, err in per_item(tickers, lambda t: f"the {t} share price", yahoo_closes):
@@ -2032,6 +2295,7 @@ def block_weak_borrowers():
             missing.append(ticker)
             rows.append([label, not_available(err), "n/a", "n/a", "n/a"])
             continue
+        prices[ticker] = dict(series)
         closes = [c for _, c in series]
         last, ends[ticker] = closes[-1], series[-1][0]
         r1m = (last / closes[-22] - 1) * 100 if len(closes) > 22 else None
@@ -2055,34 +2319,48 @@ def block_weak_borrowers():
     crossed = (None if lacking
                else basket <= -WEAK_BASKET_PCT and len(fell) >= 4 and qqq > -QQQ_CALM_PCT)
     out += line(
-        f"the six most indebted, {and_list(group)}, fall together while the market holds up. That means an "
-        f"average fall of {WEAK_BASKET_PCT}% or more over a month, with at least four down {WEAK_EACH_PCT}% or "
-        f"more, while QQQ is down less than {QQQ_CALM_PCT}%. Ares describes the miners as going \"from bitcoin "
-        "miner to investment grade issuer in three years (or less)\", and CoreWeave is one of the biggest "
-        "borrowers against GPUs. Their shares stand in for their bonds, whose prices aren't freely available, "
-        "but they often swing 50% or more for no credit reason. A fall alongside news of a pulled bond sale or "
-        "a downgrade matters more.",
+        f"This looks for the six most indebted, {and_list(group)}, falling together while the market holds up. It takes an "
+        f"average fall of {WEAK_BASKET_PCT}% in a month, with at least four of them down {WEAK_EACH_PCT}%, while QQQ "
+        f"loses less than {QQQ_CALM_PCT}%.",
         crossed, (f"Over the last month the six {moved(basket)} on average, {len(fell)} fell "
                   f"{WEAK_EACH_PCT}% or more, and QQQ {moved(qqq)}." if crossed is not None
-                  else f"There's no one-month change today for {and_list(lacking)}."))
+                  else f"There's no one-month change today for {and_list(lacking)}."),
+        f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average, at least four of them fell "
+        f"{WEAK_EACH_PCT}% or more, and QQQ fell less than {QQQ_CALM_PCT}% or rose")
     # The same fall measured against the landlords, who own buildings and power but not the chips.
     rented = [moves[t] for t in landlords if moves.get(t) is not None]
     land = st.mean(rented) if len(rented) == len(landlords) else None
     apart = None if basket is None or land is None else basket <= -WEAK_BASKET_PCT and land > -QQQ_CALM_PCT
     names = " and ".join(landlords.values())
     out += line(
-        f"the six fall while the landlords hold up, meaning the six are down {WEAK_BASKET_PCT}% or more on "
-        f"average over a month while {names} are down less than {QQQ_CALM_PCT}%. The landlords own the "
-        f'buildings, power and cooling, but not the chips. <a href="{HEMPTON_URL}">John Hempton</a> expects '
-        'better chips to make existing ones obsolete, hurting whoever owns them, while the landlords "might '
-        'be fine". The miners\' shares also track bitcoin, so check that first.',
+        f"{names} own data centers but not the chips inside. If the six fell {WEAK_BASKET_PCT}% while these two lost less "
+        f"than {QQQ_CALM_PCT}%, it would mean the market was marking down the chips.",
         apart, (f"Over the last month the six {moved(basket)} on average and the landlords {moved(land)}."
-                if apart is not None else "Some one-month changes couldn't be worked out today."))
-    return out + source("Yahoo Finance daily closing prices", "https://finance.yahoo.com/")
+                if apart is not None else "Some one-month changes couldn't be worked out today."),
+        f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average while {names} fell less than "
+        f"{QQQ_CALM_PCT}% on average or rose")
+    listed = thinned(set().union(*prices.values()))
+    out += background(
+        "These companies' bonds and loans are the thing to watch, but their prices aren't freely available, so their shares "
+        'stand in for them. Ares describes the miners as going "from bitcoin miner to investment grade issuer in three '
+        'years (or less)", and CoreWeave is one of the biggest borrowers against GPUs. CRWV is CoreWeave, HUT is Hut 8, '
+        "CIFR is Cipher, WULF is TeraWulf, APLD is Applied Digital and ORCL is Oracle. Oracle is in the table but not in the "
+        "average, because it's far bigger and has other businesses.",
+        "Shares like these often swing 50% or more for no credit reason, and the miners' shares also track bitcoin, so check "
+        "bitcoin first. A fall alongside news of a pulled bond sale or a downgrade matters more.",
+        f'The comparison with the landlords follows <a href="{HEMPTON_URL}">John Hempton</a>. They own the buildings, power '
+        "and cooling. He expects better chips to make existing ones obsolete, hurting whoever owns them, while the landlords "
+        '"might be fine".',
+        "One month is 21 trading days and three months is 63. The 52-week high is the highest daily close in the last "
+        "year. If any of the six or QQQ is missing, the warning can't be worked out and needs checking by hand.",
+        "<p>Daily closes in dollars for the last 90 days, and the last close of each week before that:</p>",
+        table(["Date"] + list(prices), [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
+    return out + source("Yahoo Finance", "https://finance.yahoo.com/")
 
 
 
-HEADLINE_FEEDS = [  # id, title, Google News searches, what the model flags, why it matters
+# id, title, Google News searches, what the model flags, the rule on the page, the background in llms.txt
+HEADLINE_FEEDS = [
     ("A", "News of cloud companies pulling back",
      ['(Microsoft OR Google OR Amazon OR Meta OR Oracle OR OpenAI OR CoreWeave) "data center" '
       '(lease OR leases) (cancel OR canceled OR pause OR paused OR defer OR deferred OR '
@@ -2093,27 +2371,28 @@ HEADLINE_FEEDS = [  # id, title, Google News searches, what the model flags, why
      "a hyperscaler or AI lab cancelling, deferring, pausing, renegotiating, rephasing, scaling "
      "back or walking away from a data center lease or site, or invoking a contract exit such as "
      "force majeure",
-     "a story says a big cloud company or AI lab is cancelling, delaying, renegotiating or walking away "
-     "from a data center lease or site, or using a clause like force majeure to get out of one. Ares points "
-     "out that these exits are written into the contracts."),
+     "This looks for data center leases or sites that a big cloud company or AI lab has cancelled, delayed or renegotiated.",
+     "Cloud companies and AI labs can get out of some data center leases, for example with a force majeure clause. Ares "
+     "points out that these exits are written into the contracts."),
     ("B", "News of spending cuts",
      ["(Microsoft OR Alphabet OR Amazon OR Meta OR Oracle) capex (cut OR cuts OR lower OR "
       "reduce OR slows OR guidance) when:30d"],
      "Microsoft, Alphabet, Amazon, Meta or Oracle lowering its plan or guidance for future capital "
      "spending (not one quarter's spending coming in below analysts' estimates, and not an "
      "accounting reclassification of the same spending)",
-     "a story says Microsoft, Alphabet, Amazon, Meta or Oracle has cut its spending plans. One quarter "
-     "coming in below estimates doesn't count. Ares says a decision like this would set off the guarantees, "
-     "and it makes the news months before it shows up in filings."),
+     "Only a cut to spending plans at Microsoft, Alphabet, Amazon, Meta or Oracle counts. One weak quarter doesn't.",
+     "Ares says a decision by one of these companies to spend less would set off the guarantees behind AI debt. It makes the "
+     "news months before it shows up in filings."),
     ("C", "News about OpenAI and Anthropic",
      ['OpenAI (funding OR revenue OR "cash burn" OR commitment OR valuation OR IPO) when:30d',
       'Anthropic (funding OR revenue OR "cash burn" OR commitment OR valuation) when:30d'],
      "OpenAI or Anthropic raising less, later or at a lower valuation than planned (including "
      "postponing a planned IPO or pricing it below its last private valuation), missing revenue "
      "targets, or cutting or renegotiating a compute commitment",
-     "a story says OpenAI or Anthropic raised less than planned or at a lower valuation, delayed or cut "
-     "the price of a share sale, missed revenue targets, or scaled back a commitment to buy computing "
-     "power. Much of the debt depends on these two paying."),
+     "Much of the AI debt depends on these two paying their bills. Disappointing fundraising, missed revenue targets and cuts "
+     "to computing commitments all count.",
+     "Much of the AI debt depends on OpenAI and Anthropic paying for the computing power they've committed to buy. Both rely "
+     "on raising money to do that, so trouble raising it matters as much as weak revenue."),
     ("D", "News about heavily indebted AI companies",
      ["CoreWeave (downgrade OR covenant OR refinancing OR default OR notes OR bond) when:30d",
       '(IREN OR TeraWulf OR "Cipher Mining" OR "Hut 8" OR "Applied Digital") (downgrade OR '
@@ -2123,22 +2402,24 @@ HEADLINE_FEEDS = [  # id, title, Google News searches, what the model flags, why
      "covenant, pulling a bond deal or pricing one at a much higher yield, or its bonds or loans "
      "being reported as trading at distressed levels (for example below 80 cents on the dollar or "
      "yielding over 12%), or its credit default swaps above 1,000 basis points",
-     "a story says CoreWeave, IREN, TeraWulf, Cipher, Hut 8 or Applied Digital has been downgraded, missed "
-     "a payment, broken a loan condition, pulled a bond sale or had to pay a much higher yield, or that its "
-     "bonds, loans or credit default swaps are trading at distressed levels. These companies have to keep "
-     "refinancing, so trouble tends to show up here first."),
+     "These companies have to keep refinancing, so trouble tends to show up here first. Downgrades, missed payments, broken "
+     "loan terms and failed or costly bond sales all count.",
+     "CoreWeave and the five former bitcoin miners, IREN, TeraWulf, Cipher, Hut 8 and Applied Digital, borrow heavily against "
+     "chips and data centers. They have to keep refinancing, so trouble tends to show up here first."),
     ("E", "News from rating agencies",
      ['(Moody\'s OR "S&P Global Ratings" OR Fitch) ("data center" OR hyperscaler OR GPU) '
       '(downgrade OR "negative outlook" OR review OR criteria) when:30d'],
      "a rating agency downgrading a data center, GPU or hyperscaler borrower or deal, putting "
      "one on negative outlook, or tightening its criteria for these deals",
-     "a story says a rating agency has downgraded or put on negative outlook a borrower or deal tied to "
-     "data centers, GPUs or a big cloud company, or tightened its rules for such deals. A rule change can "
-     "strip the investment-grade rating from a whole type of deal at once."),
+     "Downgrades, negative outlooks and tighter rules for anything tied to data centers count. One rule change can cost a whole "
+     "type of deal its investment-grade rating.",
+     "Insurers and many funds can only hold debt that's rated investment grade, or have to hold more capital against debt that "
+     "isn't. A rating agency that changes its rules can strip that rating from a whole type of deal at once."),
     ("F", "News about annuity sales",
      ["LIMRA annuity sales when:180d"],
      "LIMRA reporting a quarter of total US annuity sales below the same quarter a year earlier",
-     "a story says LIMRA's quarterly annuity sales fell from a year earlier."),
+     "A fall in LIMRA's quarterly annuity sales from a year earlier counts.",
+     "This feed sits with the LIMRA figures in the insurance section and isn't shown on the page."),
     ("G", "News of too much computing power",
      ['("GPU" OR "AI compute" OR "data center capacity") (glut OR oversupply OR overcapacity OR '
       '"excess capacity" OR "idle capacity" OR "price war") when:30d',
@@ -2153,11 +2434,10 @@ HEADLINE_FEEDS = [  # id, title, Google News searches, what the model flags, why
      "deal with SpaceX); a GPU cloud or data center operator going bankrupt, or its "
      "chips or sites being sold by lenders or liquidators; or a company writing down AI chips or "
      "data centers, or shortening the useful life it depreciates them over",
-     "a story says a seller of computing power has idle capacity or is cutting prices, a customer has "
-     "cancelled or not renewed a compute contract, a GPU cloud or data center operator has gone bankrupt "
-     "or had its assets seized, or a company has written down AI chips or shortened how long it expects "
-     "them to last. John Hempton's argument is that once supply outruns demand, prices fall toward running "
-     "costs and owners who borrowed to build can't pay."),
+     "Idle capacity, price cuts, cancelled contracts, bankruptcies and write-downs of AI chips all count.",
+     "John Hempton's argument is that once supply outruns demand, prices fall toward running costs and owners who borrowed to "
+     "build can't pay. Shortening how long chips are expected to last counts as a sign too, because it admits they're losing "
+     "value faster than planned."),
     ("H", "News of lenders pulling back from data centers",
      ['"data center" (loan OR loans OR CMBS OR ABS OR bonds) ("below par" OR "cents on the dollar" OR '
       '"struggle to sell" OR "pull back" OR "pulls back" OR "pulled back") when:30d',
@@ -2167,12 +2447,11 @@ HEADLINE_FEEDS = [  # id, title, Google News searches, what the model flags, why
      "or quoted well below face value; a data center financing being pulled or priced at a much higher "
      "yield; or a company that stands between the AI labs and their landlords, such as Fluidstack, Nscale, "
      "Lambda or Crusoe, missing a payment, delaying projects or struggling to raise money",
-     "a story says banks or investors are pulling back from data center loans, a data center loan or bond is "
-     "sold or quoted well below face value, a financing is pulled or has to pay much more, or a middleman "
-     "between the AI labs and their landlords, such as Fluidstack, Nscale, Lambda or Crusoe, misses a "
-     f'payment or struggles to raise money. <a href="{MARK_TO_SWAP_URL}">Groundbreaker</a> argues that the '
-     "build can only grow as fast as lenders will finance it, and that these middlemen are the first to "
-     "fail when a lab cuts back."),
+     "Data center debt sold well below face value counts, and so does financing that falls through or trouble at middlemen such "
+     "as Fluidstack, Nscale, Lambda and Crusoe.",
+     f'<a href="{MARK_TO_SWAP_URL}">Groundbreaker</a> argues that the build can only grow as fast as lenders will finance it. '
+     "The companies that stand between the AI labs and their landlords, such as Fluidstack, Nscale, Lambda and Crusoe, are the "
+     "first to fail when a lab cuts back."),
 ]
 FEEDS = {f[0]: f for f in HEADLINE_FEEDS}
 
@@ -2366,7 +2645,7 @@ def headlines():
     # proportion to how many slices its searches hit), and its slices share that evenly.
     buckets, errors, taken = {fid: [] for fid in FEEDS}, {fid: [] for fid in FEEDS}, set()
     available = {fid: 0 for fid in FEEDS}
-    for fid, _, queries, _, _ in HEADLINE_FEEDS:
+    for fid, _, queries, *_ in HEADLINE_FEEDS:
         for q in queries:
             try:
                 slices = search(q)
@@ -2499,7 +2778,7 @@ def headlines():
             first_seen = min(known[h["key"]]["first_seen"] for h in hs)
             fresh = hs[0]["when"] >= NOW - timedelta(days=NEW_DAYS)
             out.append({"headlines": hs, "verdict": s_["verdict"] if s_ else None,
-                        "reason": s_["reason"] if s_ else "", "latest": hs[-1]["when"],
+                        "reason": s_["reason"] if s_ else "", "label": s_["label"] if s_ else "", "latest": hs[-1]["when"],
                         "new": first_seen == today and today != store["created"] and fresh})
         out.sort(key=lambda g: g["latest"], reverse=True)
         feeds[fid] = {"stories": out, "error": "; ".join(errors[fid]) or None, "capped": fid in capped,
@@ -2518,6 +2797,14 @@ def headline_link(h):
     return f'{esc(h["date"])} · <a href="{esc(h["link"])}">{esc(h["title"])}</a>'
 
 
+def flagged_item(s):
+    """A flagged story as the page shows it: its first report and why the model flagged it."""
+    h = s["headlines"][0]
+    reason = s["reason"].rstrip(".")
+    reason = f' <span class="muted">{esc(reason[:1].upper() + reason[1:])}.</span>' if reason else ""
+    return f'<li>{"<b>NEW</b> " * s["new"]}<a href="{esc(h["link"])}">{esc(h["title"])}</a>, {short_day(h["date"])}.{reason}</li>'
+
+
 def story_item(s):
     """One story: its first report, with the other reports folded underneath."""
     first, more = s["headlines"][0], s["headlines"][1:]
@@ -2525,17 +2812,18 @@ def story_item(s):
     tags += "<b>NEW</b> " if s["new"] else ""
     reason = (f'<br><span class="muted">{esc(s["reason"])}</span>'
               if s["verdict"] == "alert" and s["reason"] else "")
+    label = for_llms(f'<br>Event: {esc(s["label"])}') if s.get("label") else ""
     extra = ""
     if more:
         extra = (f"<details><summary>{len(more)} more report{'s' * (len(more) > 1)}, "
                  f"the latest on {esc(more[-1]['date'])}</summary><ul>"
                  + "".join(f"<li>{headline_link(h)}</li>" for h in more) + "</ul></details>")
-    return f"<li>{tags}{headline_link(first)}{reason}{extra}</li>"
+    return f"<li>{tags}{headline_link(first)}{reason}{label}{extra}</li>"
 
 
 def feed_block(fid):
-    """Stories for one feed: flagged first, then the most recent, the rest folded
-    away. Returns (html, crossed, status detail)."""
+    """Stories for one feed: the newest flagged ones, then all of them in a folded list, flagged
+    first. Returns (html, crossed, status detail)."""
     feed = headlines()[0][fid]
     items = feed["stories"]
     flagged = [s for s in items if s["verdict"] == "alert"]
@@ -2546,35 +2834,30 @@ def feed_block(fid):
     unjudged = [s for s in items if s["verdict"] is None]
     n_headlines = sum(len(s["headlines"]) for s in items)
     dates = sorted(h["date"] for s_ in items for h in s_["headlines"])
-    out = '<p class="muted">' + (
-        f"{n_headlines} headline{'s' * (n_headlines != 1)} from {dates[0]} to {dates[-1]}, grouped into "
-        f"{len(items)} stor{'y' if len(items) == 1 else 'ies'}."
-        if dates else "No headlines were found.")
+    found = "No headlines were found."
+    if dates:
+        found = (f"{n_headlines} headline{'s' * (n_headlines != 1)} from {dates[0]} to {dates[-1]}, grouped into "
+                 f"{len(items)} stor{'y' if len(items) == 1 else 'ies'}.")
     if feed["capped"]:
-        out += " Older headlines were dropped to stay under the limit."
+        found += " Older headlines were dropped to stay under the limit."
     if feed.get("carried"):
         n = feed["carried"]
-        out += (f" {n} of these {'was' if n == 1 else 'were'} missing from today's search but kept from earlier "
-                "runs, because Google News sometimes serves older results.")
-    out += "</p>"
+        found += (f" {n} of these {'was' if n == 1 else 'were'} missing from today's search but kept from earlier "
+                  "runs, because Google News sometimes serves older results.")
+    out = for_llms(f"<p>{found}</p>") if dates else f"<p>{found}</p>"
     if feed["error"]:
         out += f'<p class="error">Some searches failed today ({esc(feed["error"])}).</p>'
     if flagged:
-        out += "<ul>" + "".join(map(story_item, flagged)) + "</ul>"
-    if rest:
-        out += "<ul>" + "".join(map(story_item, rest[:VISIBLE_HEADLINES])) + "</ul>"
-    more = rest[VISIBLE_HEADLINES:]
-    if more:
-        out += (f"<details><summary>{len(more)} more stor{'y' if len(more) == 1 else 'ies'}, "
-                f"{sum(s['new'] for s in more)} of them new "
-                "today</summary><ul>"
-                + "".join(map(story_item, more)) + "</ul></details>")
+        out += for_page("<ul>" + "".join(map(flagged_item, flagged[:VISIBLE_FLAGGED])) + "</ul>")
+    if items:
+        out += (f"<details><summary>All {len(items)} stories</summary><ul>" if len(items) > 1 else
+                "<details><summary>The only story</summary><ul>")
+        out += "".join(map(story_item, flagged + rest)) + "</ul></details>"
     detail = []
     if linked:
         n, new = len(linked), sum(s["new"] for s in linked)
         fresh = "" if not new else ", which is new today" if n == 1 else f", {new} of them new today"
-        detail.append(f"The model flagged {n} {'story' if n == 1 else 'stories'}{fresh}. It can be wrong, so "
-                      f"read {'it' if n == 1 else 'them'}.")
+        detail.append(f"The model flagged {n} {'story' if n == 1 else 'stories'}{fresh}.")
     elif flagged:
         detail.append("The flagged stories have no link.")
     elif items and not unjudged and feed["capped"]:
@@ -2848,8 +3131,8 @@ def fmt_change(v):
 
 
 def block_annuities():
-    rule = ("US annuity sales are below the same quarter a year earlier, two quarters running. Annuities bring "
-            "in much of the insurers' money that Ares says buys investment-grade AI debt.")
+    rule = ("Annuities bring in much of the insurance money that Ares says buys AI debt, so two quarters in a row of sales "
+            "below a year earlier would be a bad sign.")
     try:
         best, problems, info = limra_quarters()
     except Exception as e:
@@ -2860,24 +3143,25 @@ def block_annuities():
     out = ""
     quarters = sorted(best)
     if quarters:
-        rows = []
-        for q in reversed(quarters[-6:]):
+        brief, rows = [], []
+        for q in reversed(quarters):
             v = best[q]
-            yoy = "not stated" if v["yoy"] is None else fmt_change(v["yoy"]) + (", from the totals" if v.get("computed") else "")
+            change = "not stated" if v["yoy"] is None else fmt_change(v["yoy"])
             if v["yoy"] is not None and v["yoy"] < 0:
-                yoy = f'<span class="bad">{yoy}</span>'
-            if across(q) and v["yoy"] is not None:
-                yoy += " †"
-            rows.append([f"Q{q[-1]} {q[:4]}", f"${v['total']:,.1f}B", yoy, v["status"],
-                         f'<a href="{esc(v["url"])}">{esc(v["released"])}</a>'])
-        out += table(["Quarter", "US annuity sales", "vs a year earlier", "Figures", "LIMRA release"], rows)
+                change = f'<span class="bad">{change}</span>'
+            brief.append([f'<a href="{esc(v["url"])}">{qname(q)}</a>', f"${v['total']:,.1f}B", change])
+            rows.append([qname(q), f"${v['total']:,.1f}B",
+                         change + ", from the totals" * bool(v["yoy"] is not None and v.get("computed"))
+                         + " †" * bool(across(q) and v["yoy"] is not None),
+                         v["status"], f'<a href="{esc(v["url"])}">{esc(v["released"])}</a>'])
+        out += for_page(table(["Quarter", "US annuity sales", "vs a year earlier"], brief[:4]))
+        out += for_llms(table(["Quarter", "US annuity sales", "vs a year earlier", "Figures", "LIMRA release"], rows))
     expected = expected_limra_quarter(TODAY)
-    crossed, detail = None, ""
+    crossed, detail, preliminary = None, "", ""
     if len(quarters) < 2:
         detail = "Too few quarters were found."
     elif expected not in best:
-        detail = (f"LIMRA's {qname(expected)} figures should be out by now but weren't found, either because the "
-                  "release isn't listed yet or its figures failed the checks.")
+        detail = f"LIMRA's {qname(expected)} figures should be out by now but weren't found."
     else:
         a, b = best[quarters[-2]], best[quarters[-1]]
         if next_quarter(quarters[-2]) != quarters[-1]:
@@ -2885,54 +3169,69 @@ def block_annuities():
         elif a["yoy"] is None or b["yoy"] is None:
             detail = "The change on a year earlier is missing for one of the last two quarters."
         elif across(quarters[-1]) or across(quarters[-2]):
-            detail = (f"LIMRA reports {fmt_change(a['yoy'])} and {fmt_change(b['yoy'])} for the last two quarters, but "
-                      f"in January {definition} it started counting transfers between a company's own contracts as "
-                      f"sales. Its {definition} changes compare with {definition - 1} figures that may use the old "
-                      "definition.")
+            detail = (f"LIMRA reports {fmt_change(a['yoy'])} and {fmt_change(b['yoy'])} for the last two quarters, but it "
+                      f"changed what it counts as a sale in January {definition}, so the comparison may not be fair.")
         else:
             crossed = a["yoy"] < 0 and b["yoy"] < 0
             detail = (f"Sales were {fmt_change(a['yoy'])} and {fmt_change(b['yoy'])} on a year earlier in the last "
                       "two quarters.")
-            if b["status"] == "preliminary":
-                rev = info.get("revision")
-                detail += (f" The latest figures are preliminary, and final figures have moved such changes by up "
-                           f"to {rev:.0f} points." if rev else " The latest figures are preliminary.")
-    out += line(rule, crossed, detail)
+        if b["status"] == "preliminary":
+            moved_by = info.get("revision")
+            preliminary = "The latest figures are preliminary" + (
+                f", and final figures have moved such changes by up to {moved_by:.0f} points." if moved_by else ".")
+    out += line(rule, crossed, detail,
+                "total US annuity sales were lower than in the same quarter a year earlier in both of the last two quarters")
     for p in problems:
         out += f'<p class="error">{esc(p)}</p>'
     try:  # the news shouldn't take the LIMRA figures down with it
         news, _, news_detail = feed_block("F")
+        news = llms_version(news)
     except Exception as e:
         print(f"ERROR in annuity sales news: {e!r}", file=sys.stderr)
         warn("The annuity news couldn't be read today.")
         news, news_detail = f'<p class="error">The annuity news couldn\'t be read today ({esc(short_error(e))}).</p>', ""
-    out += f"<h4>News about annuity sales</h4>{news}"
-    if news_detail:
-        out += f'<p class="muted">{news_detail}</p>'
     rejected = info.get("rejected")
-    return out + (
-        '<p class="muted">Source: <a href="https://www.limra.com/en/newsroom/news-releases/">LIMRA\'s news '
-        f"releases</a>. {esc(DEEPSEEK_MODEL_NAME)} copies each quarter's total and change on a year earlier from "
-        "the release, and a figure is only used if the sentence it comes from appears word for word and matches "
-        "the total and quarter. Final figures replace preliminary ones."
+    out += background(
+        "Ares says insurers are the main lenders behind AI debt, and annuities are where much of their money comes from. If "
+        "annuity sales fall, insurers have less to lend.",
+        "LIMRA, an insurance trade group, announces US annuity sales in news releases about a month after each quarter ends. "
+        f"{esc(DEEPSEEK_MODEL_NAME)} copies each quarter's total and its change on a year earlier from the release, and a "
+        "figure is only used if the sentence it comes from appears word for word and matches the total and quarter. Final "
+        "figures replace preliminary ones."
         + (f" {rejected} figure{'s' * (rejected != 1)} from recent releases failed these checks." if rejected else "")
-        + (" † marks a change that spans LIMRA's change of definition." if definition else "") + "</p>")
+        + f" {preliminary}",
+        (f"In January {definition} LIMRA started counting transfers between a company's own contracts as sales. Its "
+         f"{definition} changes compare with {definition - 1} figures that may use the old definition, so they're marked † "
+         "and can't settle the warning." if definition else ""))
+    out += for_llms(f"<h4>{esc(FEEDS['F'][1])}</h4>{news}" + (f"<p>{news_detail}</p>" if news_detail else ""))
+    return out + source("LIMRA news releases", "https://www.limra.com/en/newsroom/news-releases/")
 
 
 def block_news():
-    out = ('<p class="muted">Reports of the same event are grouped into one story. ALERT means '
-           f"{esc(DEEPSEEK_MODEL_NAME)} judged the story to match its section's warning line, though it can be "
-           f"wrong. NEW means the story is from the last {NEW_DAYS} days and this page first saw it today. "
-           f"{esc(headlines()[1])}</p>")
+    out = for_page(f'<p class="muted">{esc(DEEPSEEK_MODEL_NAME)} picks these stories out of Google News, and it can be '
+                   "wrong.</p>")
+    out += for_llms(
+        "<p>The headlines come from Google News searches covering the last 30 days. Reports of the same event are grouped "
+        f"into one story. ALERT means {esc(DEEPSEEK_MODEL_NAME)} judged the story to match what its section looks for. It "
+        "reads only the headlines and it can be wrong, so read a story before relying on it. It's told to flag concrete "
+        "events only, such as a cancellation, a downgrade or a default, and to leave out opinion, speculation, share price "
+        f"moves and analysts' stock ratings. NEW means the story is from the last {NEW_DAYS} days and this page first saw it "
+        f"today. {esc(headlines()[1])}</p>"
+        "<p>The text after “Event” is the model's name for what happened, and an ALERT also has its reason for the flag. A "
+        "section with nothing flagged only says there's no warning if every headline its searches found was read. When "
+        "older headlines were dropped, it asks for a check by hand instead.</p>")
     for fid in FEEDS:
         if fid == "F":  # annuity sales news sits with the LIMRA figures
             continue
-        title, rule = FEEDS[fid][1], FEEDS[fid][4]
+        _, title, queries, flag_when, rule, why = FEEDS[fid]
         html_, crossed, detail = feed_block(fid)
         SECTION[0] = (title, slug(title))
-        out += f'<h3 id="{SECTION[0][1]}">{esc(title)}</h3>' + html_
-        out += line(rule, crossed, detail)
-    return out + source("Google News search", "https://news.google.com/")
+        out += f'<h3 id="{SECTION[0][1]}">{esc(title)}</h3>' + for_llms(
+            f"<p>{why}</p><p>The model is told to flag {esc(flag_when)}.</p><p>The Google News "
+            f"search{'es' * (len(queries) > 1)} behind this section:</p><ul>"
+            + "".join(f"<li>{esc(q)}</li>" for q in queries) + "</ul>")
+        out += html_ + line(rule, crossed, detail, "the model flagged at least one story in this section")
+    return out + source("Google News", "https://news.google.com/")
 
 
 SECTIONS = [
@@ -2947,7 +3246,7 @@ SECTIONS = [
         ("Revenue against capital spending", block_payback),
         ("Nvidia's revenue and receivables", block_nvidia),
         ("Stakes in and guarantees for other companies", block_nvidia_financing),
-        ("Contract backlog at Oracle, Microsoft, Alphabet, Broadcom and CoreWeave", block_backlog),
+        ("Contract backlog", block_backlog),
         ("Commitments not on the balance sheet", block_commitments),
     ]),
     ("3. Computing power", [
@@ -2964,12 +3263,8 @@ SECTIONS = [
 ]
 
 NOT_HERE = (
-    "This page doesn't track the private placements and securitizations Ares describes, the exit clauses in "
-    "individual deals, insurers' returns, or commitments that companies only describe in the text of their "
-    "filings. From Hempton's argument, it's missing what OpenAI and Anthropic earn and spend on computing "
-    "power, what private compute contracts cost, how much capacity sits idle, and what model makers charge. "
-    "Company figures lag by up to four months. Ares's advice is to \"reef early\", reducing sail well before "
-    "the storm, because \"cycles are easy, but timing is hard.\""
+    "Private credit deals, what OpenAI and Anthropic earn and spend, the price of private computing contracts and how much "
+    "capacity sits idle are all missing. Company figures can be up to four months old."
 )
 
 CSS = """
@@ -2984,8 +3279,8 @@ ul{margin:6px 0;padding-left:20px}
 details{margin:4px 0}
 summary{cursor:pointer;color:#333}
 .line{background:#f6f6f6;padding:6px 8px;margin:6px 0}
-.line p{margin:0 0 4px}
-.line p:last-child{margin:0}
+.line p{margin:0}
+.line p+p{margin-top:3px;color:#52514e}
 .bad{color:#b00020;font-weight:700}
 .warnings{border:1px solid #b00020;background:#fff5f5;padding:6px 12px;margin:8px 0}
 .warnings ul{margin:4px 0}
@@ -3027,10 +3322,10 @@ GITHUB_LINK = (
 
 
 def glance():
-    """The list at the top of the page: every section with a worry line, under the worst state any
+    """The list at the top of the page: every section with a warning line, under the worst state any
     of its lines is in, linked to the section. Not a score: it only says where to look first."""
     worst = {}  # (title, anchor) -> 0 no warning, 1 check by hand, 2 warning
-    for title, anchor, crossed in STATUS:
+    for title, anchor, crossed, *_ in STATUS:
         worst[(title, anchor)] = max(worst.get((title, anchor), 0), 2 if crossed else 1 if crossed is None else 0)
     if not worst:
         return ""
@@ -3044,12 +3339,103 @@ def glance():
     return out + "</div>"
 
 
-# ---------- the page as Markdown ----------
-# llms.txt is the finished page turned into Markdown, so the two always say the same thing. A model
-# can't read a drawing, so each chart is replaced by tables of the values it draws (CHARTS).
+def summary():
+    """The table at the top of llms.txt: every warning line with its state and what sets it off."""
+    state = {True: "Warning", False: "No warning", None: "Check by hand"}
+    rows = [[esc(title), f"<b>{state[crossed]}</b>" if crossed else state[crossed], detail, f"{test[:1].upper()}{test[1:]}."]
+            for title, _, crossed, detail, test in STATUS]
+    return ("<h2>Every signal today</h2><p>A section can have more than one warning line. “Check by hand” means the data "
+            "needed for a verdict are missing, too old or incomplete, so it's neither good nor bad news.</p>"
+            + table(["Section", "State", "What the figures say", "What counts as a warning"], rows)) if rows else ""
 
-LLMS_NOTE = (f"This is the Markdown version of {PAGE_URL}. Each chart on that page is given here as tables of "
-             "the values it draws.")
+
+# ---------- what llms.txt says about the whole page ----------
+
+INTRODUCTION = (
+    "<p>There's no overall score. Each signal is compared with its own warning line, and the lines are this page's own "
+    "choices, not predictions. A warning means one measure has moved the way it would be expected to in a bust.</p>"
+    "<p>The signals come from three sources.</p><ul>"
+    f'<li>Ares\'s Fall 2026 newsletter <a href="{ARES_URL}">In the Gaps</a> describes how AI data centers are financed with '
+    "debt, who lends the money and what could go wrong.</li>"
+    f'<li><a href="{GROUNDBREAKER_URL}">Groundbreaker\'s articles on AI</a> compare the prices of credit default swaps with '
+    "agency ratings and follow the guarantees that big companies give to smaller ones.</li>"
+    f'<li>John Hempton\'s interview <a href="{HEMPTON_URL}">Why Data Centres Will Change the World and Bankrupt Their '
+    "Builders</a> argues that computing power is expensive to build, cheap to run and much the same whoever sells it. Like "
+    "fiber optics around 2000, it can change the world and still bankrupt its builders.</li></ul>"
+    "<p>In the tables, 100bp is one percentage point, $B is billions of US dollars, dates are written year, month, day, and "
+    "quarters are dated by the day they end. An empty cell means there's no figure. “n/a” means one couldn't be worked "
+    "out.</p>")
+
+SETTINGS = [  # what llms.txt lists as the page's thresholds: value, meaning
+    (f"{BBB_WIDENING_BP}bp", "Rise in BBB spreads above their one-year low"),
+    (f"{HY_WIDENING_BP}bp", "Rise in high-yield spreads above their one-year low"),
+    (f"{NOTCH_GAP_LINE} notches", "Average gap between agency ratings and the ratings that swap prices imply"),
+    (f"{WEAK_BASKET_PCT}%", "Average one-month fall in the shares of the six most indebted companies"),
+    (f"{WEAK_EACH_PCT}%", "One-month fall that at least four of those six need"),
+    (f"{QQQ_CALM_PCT}%", "One-month fall in QQQ, or in the landlords, that counts as the rest of the market falling too"),
+    (f"{REVENUE_PER_CAPEX:.3f}", "New revenue a year needed for each dollar of capital spending"),
+    (f"{DSO_LOOKBACK} quarters", "How far back a high in Nvidia's days of sales owed is measured"),
+    (f"{GPU_DROP_13W_PCT}%", "Fall in the on-demand price of a GPU over 13 weeks"),
+    (f"{GPU_SPOT_DROP_13W_PCT}%", "Fall in the spot price of a GPU over 13 weeks"),
+    (f"{GPU_SPOT_MIN_SELLERS} sellers", "Fewest spot sellers a week needs to be compared"),
+    (f"{BUILDOUT_DROP_PTS} points", "Fall in tech investment as a share of GDP from its two-year high"),
+    (f"{ADOPTION_BACK} surveys", "Gap between the two averages of businesses using AI"),
+    (f"{SEC_STALE_DAYS} days", "Age at which a company's newest quarterly figures are called unusually old"),
+]
+
+
+def sources_table():
+    sec = lambda cik, concept: f"https://data.sec.gov/api/xbrl/companyconcept/CIK{cik:010d}/us-gaap/{concept}.json"
+    rows = [[f"{t} capital spending", sec(c, x)] for t, c, x in HYPERSCALERS]
+    rows += [[f"{t} operating cash flow", sec(c, "NetCashProvidedByUsedInOperatingActivities")] for t, c, _ in HYPERSCALERS]
+    rows += [[f"{t} revenue, under one of two tags", sec(c, x)] for t, c, _ in HYPERSCALERS for x in REVENUE_CONCEPTS]
+    rows += [["NVDA revenue", sec(NVDA_CIK, "Revenues")], ["NVDA receivables", sec(NVDA_CIK, "AccountsReceivableNetCurrent")],
+             ["NVDA gains and losses on investments", sec(NVDA_CIK, "GainLossOnInvestments")]]
+    rows += [[f"NVDA {short}", sec(NVDA_CIK, x)] for x, _, short in NVDA_FINANCING]
+    rows += [[f"{t} guarantees", sec(c, "GuaranteeObligationsMaximumExposure")] for t, c, _ in GUARANTORS]
+    rows += [[f"{t} backlog", sec(c, "RevenueRemainingPerformanceObligation")] for t, c in BACKLOG]
+    rows += [[f"{t} commitments", sec(c, x)] for t, c, x, _ in COMMITMENTS]
+    rows += [["BBB spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A4CBBB"],
+             ["High-yield spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"],
+             ["US GDP", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=GDP"]]
+    rows += [[name, f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"] for sid, name, _ in BUILDOUT]
+    rows += [[f"{name} rental prices", f"https://getdeploying.com/dataset/gpu-prices/{s}.csv"] for s, name in GPU_MODELS]
+    rows += [["Businesses using AI", BTOS_URL], ["Credit default swap trades, one file a day", "https://pddata.dtcc.com/ppd/secdashboard"],
+             ["Annuity sales", LIMRA_NEWSROOM]]
+    return table(["Figure", "Address"], [[esc(a), esc(u)] for a, u in rows])
+
+
+def about():
+    """The end of llms.txt: what the page leaves out, how it's updated, its thresholds and its sources."""
+    return (
+        "<p>The page doesn't track the private placements and securitizations Ares describes, the exit clauses in individual "
+        "deals, insurers' returns, or commitments that companies only describe in the text of their filings. From Hempton's "
+        "argument, it's missing what OpenAI and Anthropic earn and spend on computing power, what private compute contracts "
+        'cost, how much capacity sits idle, and what model makers charge. Ares\'s advice is to "reef early", reducing sail well '
+        'before the storm, because "cycles are easy, but timing is hard."</p>'
+        "<h2>How the page is made</h2>"
+        "<p>A script downloads everything twice a day, at 03:00 and 15:00 UTC, and rebuilds the page. Quarterly company figures "
+        "only change when a company files with the SEC, so they can be up to four months old. When a download "
+        "fails, the page uses the last good copy and says so in the section. When a figure can't be read at all, its warning "
+        "line asks for a check by hand, unless the figures that could be read already give a warning.</p>"
+        f"<p>{esc(DEEPSEEK_MODEL_NAME)}, a language model, is used in three places. It groups and flags headlines, copies "
+        "annuity sales out of LIMRA's releases, and reads credit default swap levels out of headlines. Figures it copies are "
+        "checked against the source text word for word. Everything else is arithmetic on published data. The agency ratings are "
+        "entered by hand.</p>"
+        '<p>The code is at <a href="https://github.com/barancimen/bubble">github.com/barancimen/bubble</a>.</p>'
+        "<h3>Warning levels</h3>" + table(["Value", "What it applies to"], [[esc(v), esc(m)] for v, m in SETTINGS])
+        + "<h3>Where the data come from</h3><p>The SEC asks clients to identify themselves with a name and contact address. "
+        "Share prices come from Yahoo Finance and headlines from Google News, whose searches are listed in each news "
+        "section.</p>" + sources_table())
+
+
+# ---------- the page as Markdown ----------
+# llms.txt is llms_version() of the finished page turned into Markdown. A model can't read a drawing,
+# so each chart left in it is replaced by tables of the values it draws (CHARTS).
+
+LLMS_NOTE = (f"This is the long version of {PAGE_URL}, written for language models. It has the same signals and the same "
+             "verdicts, with the method, background and data that the page leaves out. The news is at the end and takes up "
+             "most of the file.")
 LLMS_COMMENT = f"<!-- View the markdown version of this page with raw data at {LLMS_URL} -->"
 BREAK = "\0"  # stands for a <br> until a block's text is laid out
 
@@ -3232,12 +3618,11 @@ def markdown(page):
 
 
 def llms_text(page):
-    """What goes in llms.txt: the page as Markdown, with a note after its opening paragraph on what
-    it is. If the page can't be converted, a short file that says so, because an older llms.txt left
-    in place would be served as if it were this update's."""
+    """What goes in llms.txt: llms_version() of the page as Markdown. If it can't be converted, a
+    short file that says so, because an older llms.txt left in place would be served as if it were
+    this update's."""
     try:
-        title, opening, rest = markdown(page).split("\n\n", 2)
-        return "\n\n".join([title, opening, LLMS_NOTE, rest])
+        return markdown(llms_version(page))
     except Exception as e:
         print(f"ERROR in the Markdown version of the page: {e!r}", file=sys.stderr)
         return (f"# AI Bubble Watch\n\nThe Markdown version of this page couldn't be built in the update of "
@@ -3272,7 +3657,7 @@ def main():
                 body.append(f'<p class="error">This section couldn\'t be built today ({esc(short_error(e))}).</p>')
             body.extend(f'<p class="error">{esc(n)}</p>' for n in FALLBACKS[seen:])
     body.append("<h2>What this page doesn't track</h2>")
-    body.append(f"<p>{esc(NOT_HERE)}</p>{GITHUB_LINK}</body></html>")
+    body.append(for_page(f"<p>{esc(NOT_HERE)}</p>") + for_llms(about()) + f"{GITHUB_LINK}</body></html>")
     head = [
         "<!doctype html>",
         LLMS_COMMENT,
@@ -3281,22 +3666,19 @@ def main():
         f"<meta name='generated' content='{NOW:%Y-%m-%dT%H:%M:%SZ}'>",  # read by site/src/worker.js
         f"<title>bubble</title><style>{CSS}</style></head><body>",
         "<h1>AI Bubble Watch</h1>",
-        f'<p class="muted">This page tracks signs that the AI boom is turning into a bust, using free public '
-        f"data. It was last updated {generated}. Each signal has its own warning line, and there's no overall "
-        "score. "
-        'It draws on Ares\'s <a href="https://www.ares.com/content/dam/aresmgmt/Documents/In-the-Gaps/'
-        'Ares_InTheGaps_Newsletter_Fall-2026.pdf">In the Gaps</a> newsletter, '
-        '<a href="https://www.groundbrkr.com/t/ai">Groundbreaker\'s articles on AI</a> and John Hempton\'s interview '
-        f'<a href="{HEMPTON_URL}">Why Data Centres Will Change the World and Bankrupt Their Builders</a>. '
-        "Hempton's point is that computing power is expensive to build, cheap to run and much the same whoever "
-        "sells it, so like fiber optics around 2000 it can change the world and still bankrupt its builders.</p>",
+        for_page(f'<p class="muted">This page tracks signs that the AI boom is turning into a bust. It was last updated '
+                 f'{generated}. The signals come mostly from <a href="{ARES_URL}">Ares</a>, <a href="{GROUNDBREAKER_URL}">Groundbreaker</a> and '
+                 f'<a href="{HEMPTON_URL}">John Hempton</a>. The methods, background and full data are in '
+                 f'<a href="{LLMS_URL}">llms.txt</a>.</p>'),
+        for_llms(f"<p>{LLMS_NOTE} It was last updated {generated}.</p>" + INTRODUCTION),
     ]
     if WARNINGS:
         head.append('<div class="warnings"><p>These problems came up in this update.</p><ul>'
                     + "".join(f"<li>{esc(w)}</li>" for w in WARNINGS) + "</ul></div>")
-    head.append(glance())
+    head.append(for_page(glance()))
+    head.append(for_llms(summary()))
     page = "\n".join(head + body)
-    for path, text in ((out, page), (llms, llms_text(page))):
+    for path, text in ((out, page_version(page)), (llms, llms_text(page))):
         with open(path + ".tmp", "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(path + ".tmp", path)

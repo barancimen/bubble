@@ -805,8 +805,50 @@ class Glance(unittest.TestCase):
 
     def test_lines_are_recorded_under_the_section_being_built(self):
         with mock.patch.object(b, "STATUS", []), mock.patch.object(b, "SECTION", [("GPU rental prices", "gpu-rental-prices")]):
-            b.line("rule", True)
-            self.assertEqual(b.STATUS, [("GPU rental prices", "gpu-rental-prices", True)])
+            b.line("Rule.", True, " Detail. ", "it fell")
+            self.assertEqual(b.STATUS, [("GPU rental prices", "gpu-rental-prices", True, "Detail.", "it fell")])
+            self.assertIn("| GPU rental prices | **Warning** | Detail. | It fell. |", b.markdown(b.summary()))
+
+
+class TwoVersions(unittest.TestCase):
+    """Each block writes the page and llms.txt at once, marking what belongs to only one of them."""
+
+    def test_each_version_has_its_own_parts_and_the_shared_ones(self):
+        html = "<p>Both.</p>" + b.for_page("<p>Page.</p>\n<p>Two.</p>") + b.for_llms("<p>Long.</p>") + b.for_page("<p>End.</p>")
+        self.assertEqual(b.page_version(html), "<p>Both.</p><p>Page.</p>\n<p>Two.</p><p>End.</p>")
+        self.assertEqual(b.llms_version(html), "<p>Both.</p><p>Long.</p>")
+
+    def test_the_marks_cannot_be_nested(self):
+        self.assertRaises(ValueError, b.for_llms, "a" + b.for_page("b"))
+        self.assertEqual(b.for_page(""), "")
+
+    def test_the_test_and_the_background_stay_off_the_page(self):
+        with mock.patch.object(b, "SECTION", [None]):
+            html = b.line("Any fall is bad.", False, "It rose.", "it fell") + b.background("Why.", b.table(["A"], [["1"]]), "")
+        page = b.page_version(html)
+        self.assertEqual(page, '<div class="line"><p>There\'s no warning today. It rose.</p><p>Any fall is bad.</p></div>')
+        self.assertIn("<p>The test is whether it fell.</p></div><h4>Background and data</h4><p>Why.</p><table>", b.llms_version(html))
+
+    def test_the_page_shows_the_newest_flagged_stories_and_folds_the_rest(self):
+        story = lambda n, verdict: {"headlines": [{"date": "2026-12-14", "link": f"https://n.test/{n}", "title": f"T{n}", "when": None}],
+                                    "verdict": verdict, "reason": "cut to B", "label": f"Event {n}", "new": False}
+        stories = [story(n, "alert") for n in range(5)] + [story(9, "ok")]
+        feeds = {"B": {"stories": stories, "error": None, "capped": False, "available": 6}}
+        with mock.patch.object(b, "headlines", return_value=(feeds, "")):
+            html, crossed, detail = b.feed_block("B")
+        shown, folded = b.page_version(html).split("<details>", 1)
+        self.assertEqual(shown.count("<li>"), b.VISIBLE_FLAGGED)
+        self.assertIn('<a href="https://n.test/0">T0</a>, Dec 14. <span class="muted">Cut to B.</span>', shown)
+        self.assertEqual(folded.count("<li>"), 6)
+        self.assertNotIn("Event 0", shown + folded)
+        self.assertEqual(b.llms_version(html).count("Event: Event"), 6)
+        self.assertIs(crossed, True)
+
+    def test_long_daily_series_are_thinned_to_weeks(self):
+        days = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(200)]
+        kept = b.thinned(days, days=30)
+        self.assertEqual(kept[-30:], days[-30:])
+        self.assertEqual(kept[:2], ["2026-01-04", "2026-01-11"])  # Sundays, the last day of each week
 
 
 class NewFeed(unittest.TestCase):
@@ -913,9 +955,10 @@ class OtherGuarantees(unittest.TestCase):
         facts = {1652044: [{"end": "2025-06-30", "val": 2e9, "filed": "x"}, {"end": "2026-06-30", "val": 7.6e9, "filed": "x"}],
                  1730168: [{"end": "2026-08-02", "val": 29e9, "filed": "x"}]}
         with mock.patch.object(b, "sec_concept_or_empty", side_effect=lambda cik, c: facts[cik]):
-            page = b.other_guarantees()
-        self.assertIn("<td>Alphabet</td><td>$7.6B on 2026-06-30</td><td>$2.0B on 2025-06-30</td>", page)
-        self.assertIn("<td>Broadcom</td><td>$29.0B on 2026-08-02</td><td>n/a</td>", page)
+            rows = b.other_guarantees()
+        self.assertEqual([[r[0]] + r[2:] for r in rows],
+                         [["Alphabet", "$7.6B (2026-06-30)", "$2.0B (2025-06-30)", "×3.8"],
+                          ["Broadcom", "$29.0B (2026-08-02)", "n/a", "n/a"]])
 
 
 if __name__ == "__main__":
@@ -926,7 +969,7 @@ class MarkdownPage(unittest.TestCase):
     """llms.txt is the finished page converted to Markdown, with each chart given as its values."""
 
     def md(self, body):
-        return b.markdown(f"<!doctype html>\n{b.LLMS_COMMENT}\n<html><head><title>bubble</title>"
+        return b.llms_text(f"<!doctype html>\n{b.LLMS_COMMENT}\n<html><head><title>bubble</title>"
                           f"<style>p{{margin:0}}</style></head><body>{body}</body></html>")
 
     def test_text_blocks(self):
@@ -938,9 +981,9 @@ class MarkdownPage(unittest.TestCase):
 
     def test_a_warning_line_is_quoted_and_red_text_is_bold(self):
         with mock.patch.object(b, "SECTION", [None]):
-            self.assertEqual(self.md(b.line("it falls.", True, "It fell 12%.") + b.line("it rises.", None)),
-                             "> Worry if it falls.\n>\n> **There's a warning today.** It fell 12%.\n\n"
-                             "> Worry if it rises.\n>\n> This needs checking by hand today.\n")
+            self.assertEqual(self.md(b.line("Any fall is bad.", True, "It fell 12%.", "it fell") + b.line("It may rise.", None)),
+                             "> **There's a warning today.** It fell 12%.\n>\n> Any fall is bad.\n>\n> The test is whether it "
+                             "fell.\n\n> This needs checking by hand today.\n>\n> It may rise.\n")
 
     def test_tables(self):
         html = b.table(["Company", "Cash flow ($B)"], [["MSFT", b.billions(-5.9e9, True)], ["A|B", b.not_available("x")]])
@@ -951,13 +994,15 @@ class MarkdownPage(unittest.TestCase):
     def test_stories_keep_their_folded_reports(self):
         story = lambda n, more=(): {"headlines": [{"date": f"2026-12-0{i}", "link": f"https://n.test/{i}",
                                                    "title": f"Story {i} [Video]"} for i in (n, *more)],
-                                    "verdict": "alert" if more else "ok", "reason": "A downgrade", "new": bool(more)}
+                                    "verdict": "alert" if more else "ok", "reason": "A downgrade", "new": bool(more),
+                                    "label": "Cut to B" if more else ""}
         html = ("<ul>" + b.story_item(story(1, (2, 3))) + b.story_item(story(4)) + "</ul>"
                 "<details><summary>1 more story, 0 of them new today</summary><ul>" + b.story_item(story(5))
                 + "</ul></details>")
         self.assertEqual(self.md(html), (
             "- **ALERT** **NEW** 2026-12-01 · [Story 1 \\[Video\\]](https://n.test/1)\n"
             "  A downgrade\n"
+            "  Event: Cut to B\n"
             "  2 more reports, the latest on 2026-12-03\n"
             "  - 2026-12-02 · [Story 2 \\[Video\\]](https://n.test/2)\n"
             "  - 2026-12-03 · [Story 3 \\[Video\\]](https://n.test/3)\n"
@@ -1028,11 +1073,7 @@ class MarkdownPage(unittest.TestCase):
                       "five years | This page's estimate from trades in the days before | Note |\n|---|---|---|---|---|---|\n"
                       "| 2026-10-15 | CNBC | 1,038bp | 58% |  | close (ICE) |\n\n", md)
         self.assertIn("Share price at each day's close\n\n| Date | Close ($) |\n|---|---|\n"
-                      "| 2026-12-03 | 88.12 |\n| 2026-12-04 | 90.50 |\n\n| Company | Latest month |", md)
-
-    def test_the_file_opens_with_the_title_the_introduction_and_what_it_is(self):
-        text = b.llms_text("<html><body><h1>AI Bubble Watch</h1><p>Intro.</p><h2>1. Credit</h2></body></html>")
-        self.assertEqual(text, f"# AI Bubble Watch\n\nIntro.\n\n{b.LLMS_NOTE}\n\n## 1. Credit\n")
+                      "| 2026-12-03 | 88.12 |\n| 2026-12-04 | 90.50 |\n\n#### Latest estimates\n\n| Company | Latest month |", md)
 
     def test_a_page_that_cannot_be_converted_says_so(self):
         with mock.patch.object(b, "markdown", side_effect=ValueError("x")), mock.patch("sys.stderr", io.StringIO()):

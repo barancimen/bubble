@@ -1,10 +1,12 @@
 # AI Bubble Watch
 
-This repo builds a single web page that tracks signs that the AI investment boom is turning into a bust. It is live at gestaltschaft.com/bubble, and the same page is served as Markdown for language models at gestaltschaft.com/bubble/llms.txt. `README.md` belongs to the owner and should only be changed when they ask. This file is for agents working on the code.
+This repo builds a single web page that tracks signs that the AI investment boom is turning into a bust. It is live at gestaltschaft.com/bubble. A much longer version for language models, in Markdown, is at gestaltschaft.com/bubble/llms.txt. `README.md` belongs to the owner and should only be changed when they ask. This file is for agents working on the code.
 
 ## What the page shows
 
-Each signal gets a section with a chart or table and one or more warning lines. A warning line says when to worry and whether there's a warning today, no warning, or something that needs checking by hand. There is no overall score. A list at the top of the page sorts every section by the most serious state of its lines.
+Each signal gets a section with a chart or table and one or more warning lines. A warning line says whether there's a warning today, no warning, or something that needs checking by hand, then what the figures say and why they matter. There is no overall score. A list at the top of the page sorts every section by the most serious state of its lines.
+
+The page is short on purpose. `llms.txt` has the same signals and verdicts, and adds the exact test behind each warning, the method, the background and the full data.
 
 The signals come from three sources. The first is Ares's Fall 2026 newsletter "In the Gaps", which is about the debt financing AI data centers. The second is Groundbreaker. The third is John Hempton's interview "Why Data Centres Will Change the World and Bankrupt Their Builders", whose link is stored as `HEMPTON_URL`. Hempton argues that computing power is expensive to build, cheap to run and sold in competition, so its builders lose money once supply catches up with demand.
 
@@ -60,17 +62,21 @@ At the end of a full run, `tidy_caches` deletes the saved responses that no late
 
 `main` builds the page from `SECTIONS`, a list of headings and block functions. Each block returns HTML. If a block raises an exception, its section shows the error and the rest of the page is still built. `per_item` lets a block go on when one company or series fails, and it marks the line as needing a check by hand.
 
-`line(rule, crossed, detail)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `rule` completes the sentence "Worry if ...". Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page. `no_line` is for signals without a fixed line.
+`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition. It completes the sentence "The test is whether ..." and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
 
-Thresholds are constants near the top of the file, and the page text is built from them.
+Thresholds are constants near the top of the file, and the page text is built from them. `SETTINGS` lists them for `llms.txt`, so add a new one there too.
 
-## The Markdown version
+## The page and llms.txt
 
-`main` writes the page twice, as `dashboard.html` and as `llms.txt`. `markdown` converts the finished HTML, so the two always say the same thing and a block only has to produce HTML. It knows only the elements this script writes. If a block starts using a new element, add it to the `Markdown` class and to its tests.
+Each block returns one piece of HTML that holds both versions of its section. `for_page` marks HTML that only the page shows, `for_llms` marks HTML that only `llms.txt` has, and anything unmarked is in both. The marks are HTML comments and can't be nested. `main` builds everything once, then writes `page_version` of it as `dashboard.html` and `llms_version` of it, converted by `markdown`, as `llms.txt`.
+
+When you add to a section, keep the page to a chart or a small table and a line or two of text. Put methods, caveats, history and full tables in `background`, which adds a "Background and data" part to the section in `llms.txt`. `INTRODUCTION` and `about` hold what `llms.txt` says about the whole page.
+
+`markdown` knows only the elements this script writes. If a block starts using a new element, add it to the `Markdown` class and to its tests.
 
 A chart can't be read as text, so each chart keeps the values it draws. `column_chart` and `line_chart` do this themselves, and `block_cds` does it for the CDS charts, by calling `with_values`. That numbers the chart with a `data-chart` attribute and stores its tables in `CHARTS`. Where the HTML has the chart, the Markdown has a line starting "Chart:" with the chart's `aria-label`, followed by those tables. A new kind of chart needs its own `with_values` call, or it is left out of `llms.txt`.
 
-The Markdown differs from the page in a few ways. Links within the page become plain text, the copy of a chart sized for phones is dropped, red and bold text are both bold, and a warning line is a quoted block. `LLMS_NOTE` is added after the opening paragraph. If the conversion fails, `llms.txt` says so in one line, because the Worker would otherwise go on serving the last one as if it were new.
+In the Markdown, links within the page become plain text, the copy of a chart sized for phones is dropped, red and bold text are both bold, and a warning line is a quoted block. The news comes last because it's most of the file. If the conversion fails, `llms.txt` says so in one line, because the Worker would otherwise go on serving the last one as if it were new.
 
 The page starts with an HTML comment, `LLMS_COMMENT`, that tells bots where the Markdown is.
 
@@ -88,7 +94,7 @@ DTCC doesn't report who paid a trade's up-front payment, and the two readings ca
 
 DeepSeek is used in three places, always as `deepseek-flash`. `check_model` stops each use if that name no longer points at `DEEPSEEK_MODEL_NAME`. Its answers are checked against the source text before they are used.
 
-For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Google News searches, the rule the model is given and the rule shown on the page. Changing the model's rule or `CLASSIFY_INSTRUCTIONS` changes `criteria_hash`, which makes the model judge every stored story in that feed again. Changing the title or the rule shown on the page costs nothing. `MAX_HEADLINES` caps the headlines per run at 700, shared fairly between feeds.
+For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Google News searches, the rule the model is given, the rule shown on the page and the background for `llms.txt`. Changing the model's rule or `CLASSIFY_INSTRUCTIONS` changes `criteria_hash`, which makes the model judge every stored story in that feed again. Changing the title or the last two costs nothing. The page shows the newest `VISIBLE_FLAGGED` flagged stories in each feed and folds the full list away. `MAX_HEADLINES` caps the headlines per run at 700, shared fairly between feeds.
 
 ## Checking a change
 
@@ -102,7 +108,7 @@ The machine is small, with one CPU and less than 300 MB of free memory, so keep 
 
 ## Writing for the page
 
-The owner wants every word on the page in plain, natural English and as short as it can be. That means full sentences, contractions where they sound natural, and no bold labels, colons before a punchline, asides in brackets or dashes, strings of semicolons or coined names.
+The owner wants every word on the page in plain, natural English and as short as it can be. That means full sentences, contractions where they sound natural, and no bold labels, colons before a punchline, asides in brackets or dashes, strings of semicolons or coined names. Don't give every section the same stock opening. The owner had "Worry if ..." removed for that reason. `llms.txt` can be as long as it needs to be, in the same plain English.
 
 ## Known gaps
 
