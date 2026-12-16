@@ -609,7 +609,7 @@ def line(rule, crossed, detail="", test=""):
     """The warning line for one signal: whether it is crossed now (crossed=None means the reader
     has to check it by hand), what the figures say (detail), and why that matters or how far is too
     far (rule). Both are whole sentences. Keep them short and leave the reasoning to background().
-    test is the exact condition, for llms.txt, and completes "The test is whether"."""
+    test is the exact condition for a warning, for the table at the top of llms.txt."""
     detail = detail.strip()
     if SECTION[0]:
         STATUS.append((*SECTION[0], crossed, detail, test))
@@ -617,8 +617,7 @@ def line(rule, crossed, detail="", test=""):
         status = "This needs checking by hand today."
     else:
         status = '<span class="bad">There\'s a warning today.</span>' if crossed else "There's no warning today."
-    exact = for_llms(f"<p>The test is whether {test}.</p>") if test else ""
-    return f'<div class="line"><p>{status}{" " * bool(detail)}{detail}</p><p>{rule}</p>{exact}</div>'
+    return f'<div class="line"><p>{status}{" " * bool(detail)}{detail}</p><p>{rule}</p></div>'
 
 
 def no_line(text):
@@ -1208,8 +1207,8 @@ def block_nvidia():
                      f"{ar[e] / 1e9:,.2f}" if e in ar else "", f"{owed[e]:.1f}" if e in owed else ""])
     out += background(
         "A fall in Nvidia's revenue means the buyers of AI chips are slowing down. Nvidia also forecasts the next quarter's "
-        "revenue when it reports in late February, May, August and November, and a weak forecast is an earlier warning than "
-        "anything in this section.",
+        "revenue when it reports in late February, May, August and November, and a weak forecast is an earlier "
+        "warning.",
         "Days of sales owed is what customers owed Nvidia at the end of a quarter, divided by that quarter's revenue, times "
         "the days in the quarter. Slower payment can mean Nvidia is giving buyers more time to keep sales going, which is a "
         "form of lending. It can also just mean sales bunched up at the end of the quarter, so check the 10-Q. A quarter is "
@@ -1313,7 +1312,7 @@ def block_nvidia_financing():
     except Exception as e:
         print(f"ERROR in Nvidia revenue (for scale): {e!r}", file=sys.stderr)
     rule = ("Nvidia invests in some of its customers and guarantees their leases, so it pays for part of its own sales. A "
-            "quarterly loss on those investments would mean the companies are being marked down.")
+            "quarterly loss on its investments means the companies it backs are being marked down.")
     test = "Nvidia reported a net loss on its investments for its newest quarter"
     try:
         gains, err = quarterly_flows(sec_concept_or_empty(NVDA_CIK, "GainLossOnInvestments")), None
@@ -1543,7 +1542,7 @@ def block_gpu_prices():
     ranged = lambda kind, v: (f"The {kind} price changed by {v[0]:+.1f}% over 13 weeks." if len(v) == 1 else
                               f"Changes in {kind} prices over 13 weeks run from {min(v):+.1f}% to {max(v):+.1f}%." if v else "")
     out += line(
-        f"A fall of {GPU_DROP_13W_PCT}% over 13 weeks would mean the chips behind GPU loans are losing value quickly.",
+        f"When rents fall, so does the value of the chips behind GPU loans. The limit is {GPU_DROP_13W_PCT}% over 13 weeks.",
         True if crossed else (None if missing else False),
         (f"The on-demand price fell {GPU_DROP_13W_PCT}% or more over 13 weeks for {and_list(crossed)}."
          if crossed else ranged("on-demand", changes)) + unavailable(missing),
@@ -1915,12 +1914,10 @@ def block_spreads():
         "A spread is the extra yearly yield investors ask for to hold company bonds instead of Treasuries. 100bp is one "
         "percentage point. Both series are ICE BofA option-adjusted spreads that FRED publishes in percent, and this page "
         "turns them into basis points.",
-        "The rise is measured from the lowest daily value in the 365 days up to the latest one. A spread that climbs from "
-        "a low base is a sign that lenders are getting nervous, whatever its level. " + " ".join(history)
+        "The rise is measured from the lowest daily value in the 365 days up to the latest one. " + " ".join(history)
         + " FRED only serves the last three years of these series, and a year of that is needed to find the first low.",
-        "Ares's newsletter is about AI debt, which is spread across public bonds, private placements and "
-        "securitizations. These two series cover only public bonds, from every industry, so trouble confined to AI "
-        "borrowers would show up first in the credit default swaps and share prices in the next sections.",
+        "These two series cover public bonds from every industry, not only AI companies. They leave out the private "
+        "placements and securitizations that Ares describes.",
         "<p>The spreads in basis points, every day for the last 90 days and the last day of each week before that:</p>",
         table(["Date"] + [short[0].upper() + short[1:] for short, _ in daily],
               [[d] + [f"{v[d]:.0f}" if d in v else "" for _, v in daily] for d in listed]))
@@ -2259,19 +2256,17 @@ def block_cds():
         f"yearly default rate that matches the price, assuming lenders get back {cds_signal.R:.0%} of what they're owed and "
         f"an interest rate of {cds_signal.RATE * 100:g}% a year. The chance of default within {cds_signal.HORIZON} years is "
         f"then 1 - exp(-{cds_signal.HORIZON} × that rate). The default rate is close to the spread divided by "
-        f"{1 - cds_signal.R:g}, so on this page a spread of 100bp means a {pct_text(to_pd(0.01))} chance of default, 500bp "
-        f"means {pct_text(to_pd(0.05))} and 1,000bp means {pct_text(to_pd(0.1))}.",
+        f"{1 - cds_signal.R:g}, so on this page a spread of 100bp puts the chance of default at {pct_text(to_pd(0.01))}, 500bp "
+        f"at {pct_text(to_pd(0.05))} and 1,000bp at {pct_text(to_pd(0.1))}.",
         "Each month's figure is the median of its trades. The 90% range comes from resampling whole trading days, and it "
         "covers only the scatter of the trades, not doubts about the assumptions. A month with fewer than "
         f"{cds_signal.MIN_DAYS} trading days is marked as thin.",
         "DTCC doesn't say who paid a trade's up-front payment, so that's worked out from quoted spreads and from how "
         "prices move around coupon dates. When neither settles it, a month takes whichever of its two readings is closer "
         "to the months around it. That's usually easy to tell, because the two are several times apart.",
-        f"The {cds_signal.R:.0%} recovery is the market's usual convention for unsecured company debt, not an estimate for "
-        "these companies, and it matters a lot. On the trades of early December 2026, assuming 20% instead gave CoreWeave "
-        "a 51% chance of default rather than 64%, and assuming 50% gave 73%. Much of CoreWeave's borrowing is secured on "
-        "its chips and contracts, so its unsecured lenders could get back less than usual, which would make the true "
-        "implied chance lower. The interest rate hardly matters. Anything from 0% to 8% left CoreWeave between 61% and 66%.",
+        f"The {cds_signal.R:.0%} recovery is the usual assumption for swaps on ordinary unsecured debt, not an estimate for "
+        f"these companies. The result depends heavily on it, so the table above also gives the latest month at {rec_lo} and "
+        f"{rec_hi}. If lenders got back less than assumed, the implied chance of default would be lower.",
         (f"The estimate was checked against {len(gaps)} levels reported in the news that weren't used to build the method. "
          f"It was off by {st.median(gaps) * 100:.0f}% typically and {max(gaps) * 100:.0f}% at most. These are differences "
          "in the spread, not in the chance of default. A news report is dated by when it was published, so a level that "
@@ -2333,19 +2328,19 @@ def block_weak_borrowers():
     apart = None if basket is None or land is None else basket <= -WEAK_BASKET_PCT and land > -QQQ_CALM_PCT
     names = " and ".join(landlords.values())
     out += line(
-        f"{names} own data centers but not the chips inside. If the six fell {WEAK_BASKET_PCT}% while these two lost less "
-        f"than {QQQ_CALM_PCT}%, it would mean the market was marking down the chips.",
+        f"John Hempton expects better chips to hurt whoever owns today's, but not landlords like {names}. The six falling "
+        f"{WEAK_BASKET_PCT}% while those two lose less than {QQQ_CALM_PCT}% would fit that.",
         apart, (f"Over the last month the six {moved(basket)} on average and the landlords {moved(land)}."
                 if apart is not None else "Some one-month changes couldn't be worked out today."),
         f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average while {names} fell less than "
         f"{QQQ_CALM_PCT}% on average or rose")
     listed = thinned(set().union(*prices.values()))
     out += background(
-        "These companies' bonds and loans are the thing to watch, but their prices aren't freely available, so their shares "
-        'stand in for them. Ares describes the miners as going "from bitcoin miner to investment grade issuer in three '
+        "These companies' shares stand in for their bonds, whose prices aren't freely available. "
+        'Ares describes the miners as going "from bitcoin miner to investment grade issuer in three '
         'years (or less)", and CoreWeave is one of the biggest borrowers against GPUs. CRWV is CoreWeave, HUT is Hut 8, '
         "CIFR is Cipher, WULF is TeraWulf, APLD is Applied Digital and ORCL is Oracle. Oracle is in the table but not in the "
-        "average, because it's far bigger and has other businesses.",
+        "average of the six.",
         "Shares like these often swing 50% or more for no credit reason, and the miners' shares also track bitcoin, so check "
         "bitcoin first. A fall alongside news of a pulled bond sale or a downgrade matters more.",
         f'The comparison with the landlords follows <a href="{HEMPTON_URL}">John Hempton</a>. They own the buildings, power '
@@ -2380,19 +2375,18 @@ HEADLINE_FEEDS = [
      "Microsoft, Alphabet, Amazon, Meta or Oracle lowering its plan or guidance for future capital "
      "spending (not one quarter's spending coming in below analysts' estimates, and not an "
      "accounting reclassification of the same spending)",
-     "Only a cut to spending plans at Microsoft, Alphabet, Amazon, Meta or Oracle counts. One weak quarter doesn't.",
-     "Ares says a decision by one of these companies to spend less would set off the guarantees behind AI debt. It makes the "
-     "news months before it shows up in filings."),
+     "The question is whether Microsoft, Alphabet, Amazon, Meta or Oracle has cut its spending plans. One quarter below "
+     "estimates isn't enough.",
+     "Ares says a decision like this would set off the guarantees. It makes the news months before it shows up in filings."),
     ("C", "News about OpenAI and Anthropic",
      ['OpenAI (funding OR revenue OR "cash burn" OR commitment OR valuation OR IPO) when:30d',
       'Anthropic (funding OR revenue OR "cash burn" OR commitment OR valuation) when:30d'],
      "OpenAI or Anthropic raising less, later or at a lower valuation than planned (including "
      "postponing a planned IPO or pricing it below its last private valuation), missing revenue "
      "targets, or cutting or renegotiating a compute commitment",
-     "Much of the AI debt depends on these two paying their bills. Disappointing fundraising, missed revenue targets and cuts "
-     "to computing commitments all count.",
-     "Much of the AI debt depends on OpenAI and Anthropic paying for the computing power they've committed to buy. Both rely "
-     "on raising money to do that, so trouble raising it matters as much as weak revenue."),
+     "Much of the debt depends on these two paying. Trouble would look like disappointing fundraising, missed revenue targets "
+     "or smaller commitments to buy computing power.",
+     "Much of the debt depends on these two paying for the computing power they've committed to buy."),
     ("D", "News about heavily indebted AI companies",
      ["CoreWeave (downgrade OR covenant OR refinancing OR default OR notes OR bond) when:30d",
       '(IREN OR TeraWulf OR "Cipher Mining" OR "Hut 8" OR "Applied Digital") (downgrade OR '
@@ -2402,23 +2396,23 @@ HEADLINE_FEEDS = [
      "covenant, pulling a bond deal or pricing one at a much higher yield, or its bonds or loans "
      "being reported as trading at distressed levels (for example below 80 cents on the dollar or "
      "yielding over 12%), or its credit default swaps above 1,000 basis points",
-     "These companies have to keep refinancing, so trouble tends to show up here first. Downgrades, missed payments, broken "
-     "loan terms and failed or costly bond sales all count.",
-     "CoreWeave and the five former bitcoin miners, IREN, TeraWulf, Cipher, Hut 8 and Applied Digital, borrow heavily against "
-     "chips and data centers. They have to keep refinancing, so trouble tends to show up here first."),
+     "These companies have to keep refinancing, so trouble tends to show up here first, as a downgrade, a missed payment, a "
+     "broken loan condition or a failed bond sale.",
+     "The companies are CoreWeave and five former bitcoin miners, IREN, TeraWulf, Cipher, Hut 8 and Applied Digital. They have "
+     "to keep refinancing, so trouble tends to show up here first."),
     ("E", "News from rating agencies",
      ['(Moody\'s OR "S&P Global Ratings" OR Fitch) ("data center" OR hyperscaler OR GPU) '
       '(downgrade OR "negative outlook" OR review OR criteria) when:30d'],
      "a rating agency downgrading a data center, GPU or hyperscaler borrower or deal, putting "
      "one on negative outlook, or tightening its criteria for these deals",
-     "Downgrades, negative outlooks and tighter rules for anything tied to data centers count. One rule change can cost a whole "
-     "type of deal its investment-grade rating.",
-     "Insurers and many funds can only hold debt that's rated investment grade, or have to hold more capital against debt that "
-     "isn't. A rating agency that changes its rules can strip that rating from a whole type of deal at once."),
+     "These are downgrades, negative outlooks and tighter rules for debt tied to data centers. One rule change can strip the "
+     "investment-grade rating from a whole type of deal.",
+     "A downgrade affects one borrower or deal. A change in an agency's rules can strip the investment-grade rating from a "
+     "whole type of deal at once."),
     ("F", "News about annuity sales",
      ["LIMRA annuity sales when:180d"],
      "LIMRA reporting a quarter of total US annuity sales below the same quarter a year earlier",
-     "A fall in LIMRA's quarterly annuity sales from a year earlier counts.",
+     "LIMRA's quarterly annuity sales should be above the year before.",
      "This feed sits with the LIMRA figures in the insurance section and isn't shown on the page."),
     ("G", "News of too much computing power",
      ['("GPU" OR "AI compute" OR "data center capacity") (glut OR oversupply OR overcapacity OR '
@@ -2434,10 +2428,9 @@ HEADLINE_FEEDS = [
      "deal with SpaceX); a GPU cloud or data center operator going bankrupt, or its "
      "chips or sites being sold by lenders or liquidators; or a company writing down AI chips or "
      "data centers, or shortening the useful life it depreciates them over",
-     "Idle capacity, price cuts, cancelled contracts, bankruptcies and write-downs of AI chips all count.",
+     "Signs of a glut include idle capacity, price cuts, cancelled contracts, bankruptcies and write-downs of AI chips.",
      "John Hempton's argument is that once supply outruns demand, prices fall toward running costs and owners who borrowed to "
-     "build can't pay. Shortening how long chips are expected to last counts as a sign too, because it admits they're losing "
-     "value faster than planned."),
+     "build can't pay."),
     ("H", "News of lenders pulling back from data centers",
      ['"data center" (loan OR loans OR CMBS OR ABS OR bonds) ("below par" OR "cents on the dollar" OR '
       '"struggle to sell" OR "pull back" OR "pulls back" OR "pulled back") when:30d',
@@ -2447,8 +2440,8 @@ HEADLINE_FEEDS = [
      "or quoted well below face value; a data center financing being pulled or priced at a much higher "
      "yield; or a company that stands between the AI labs and their landlords, such as Fluidstack, Nscale, "
      "Lambda or Crusoe, missing a payment, delaying projects or struggling to raise money",
-     "Data center debt sold well below face value counts, and so does financing that falls through or trouble at middlemen such "
-     "as Fluidstack, Nscale, Lambda and Crusoe.",
+     "Groundbreaker argues that the build can only grow as fast as lenders will pay for it, and that middlemen such as "
+     "Fluidstack, Nscale, Lambda and Crusoe fail first.",
      f'<a href="{MARK_TO_SWAP_URL}">Groundbreaker</a> argues that the build can only grow as fast as lenders will finance it. '
      "The companies that stand between the AI labs and their landlords, such as Fluidstack, Nscale, Lambda and Crusoe, are the "
      "first to fail when a lab cuts back."),
@@ -3192,8 +3185,7 @@ def block_annuities():
         news, news_detail = f'<p class="error">The annuity news couldn\'t be read today ({esc(short_error(e))}).</p>', ""
     rejected = info.get("rejected")
     out += background(
-        "Ares says insurers are the main lenders behind AI debt, and annuities are where much of their money comes from. If "
-        "annuity sales fall, insurers have less to lend.",
+        "Ares says insurers are the main lenders behind AI debt, and annuities bring in much of their money.",
         "LIMRA, an insurance trade group, announces US annuity sales in news releases about a month after each quarter ends. "
         f"{esc(DEEPSEEK_MODEL_NAME)} copies each quarter's total and its change on a year earlier from the release, and a "
         "figure is only used if the sentence it comes from appears word for word and matches the total and quarter. Final "
@@ -3353,10 +3345,10 @@ def summary():
 
 INTRODUCTION = (
     "<p>There's no overall score. Each signal is compared with its own warning line, and the lines are this page's own "
-    "choices, not predictions. A warning means one measure has moved the way it would be expected to in a bust.</p>"
+    "choices. A warning means one measure has moved the way it would be expected to in a bust.</p>"
     "<p>The signals come from three sources.</p><ul>"
-    f'<li>Ares\'s Fall 2026 newsletter <a href="{ARES_URL}">In the Gaps</a> describes how AI data centers are financed with '
-    "debt, who lends the money and what could go wrong.</li>"
+    f'<li>Ares\'s Fall 2026 newsletter <a href="{ARES_URL}">In the Gaps</a> is about the debt that pays for AI data '
+    "centers.</li>"
     f'<li><a href="{GROUNDBREAKER_URL}">Groundbreaker\'s articles on AI</a> compare the prices of credit default swaps with '
     "agency ratings and follow the guarantees that big companies give to smaller ones.</li>"
     f'<li>John Hempton\'s interview <a href="{HEMPTON_URL}">Why Data Centres Will Change the World and Bankrupt Their '

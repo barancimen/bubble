@@ -822,12 +822,12 @@ class TwoVersions(unittest.TestCase):
         self.assertRaises(ValueError, b.for_llms, "a" + b.for_page("b"))
         self.assertEqual(b.for_page(""), "")
 
-    def test_the_test_and_the_background_stay_off_the_page(self):
+    def test_the_background_stays_off_the_page(self):
         with mock.patch.object(b, "SECTION", [None]):
             html = b.line("Any fall is bad.", False, "It rose.", "it fell") + b.background("Why.", b.table(["A"], [["1"]]), "")
         page = b.page_version(html)
         self.assertEqual(page, '<div class="line"><p>There\'s no warning today. It rose.</p><p>Any fall is bad.</p></div>')
-        self.assertIn("<p>The test is whether it fell.</p></div><h4>Background and data</h4><p>Why.</p><table>", b.llms_version(html))
+        self.assertIn("<p>Any fall is bad.</p></div><h4>Background and data</h4><p>Why.</p><table>", b.llms_version(html))
 
     def test_the_page_shows_the_newest_flagged_stories_and_folds_the_rest(self):
         story = lambda n, verdict: {"headlines": [{"date": "2026-12-14", "link": f"https://n.test/{n}", "title": f"T{n}", "when": None}],
@@ -843,6 +843,24 @@ class TwoVersions(unittest.TestCase):
         self.assertNotIn("Event 0", shown + folded)
         self.assertEqual(b.llms_version(html).count("Event: Event"), 6)
         self.assertIs(crossed, True)
+
+    def test_the_two_files_open_the_way_the_worker_expects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = lambda name: os.path.join(tmp, name)
+            with mock.patch.multiple(b, CACHED=False, HTTP_CACHE=tmp, FETCHED_AT=path("at"), OUT=path("page"), LLMS_OUT=path("llms"),
+                                     SECTIONS=[("1. Credit", [("Spreads", lambda: b.line("Any rise.", True, "Up.", "it rose"))])],
+                                     STATUS=[], SECTION=[None], WARNINGS=[], FALLBACKS=[], tidy_caches=mock.DEFAULT), \
+                    mock.patch("sys.stdout", io.StringIO()):
+                b.main()
+            with open(path("page")) as f, open(path("llms")) as g:
+                page, llms = f.read(), g.read()
+        self.assertTrue(llms.startswith(f"# AI Bubble Watch\n\n{b.LLMS_NOTE} It was last updated"))  # a notice goes under the title
+        self.assertIn("| Spreads | **Warning** | Up. | It rose. |", llms)
+        self.assertIn("<meta name='generated' content='", page)
+        self.assertIn("<body>", page)
+        self.assertIn('<li><a href="#spreads">Spreads</a></li>', page)
+        for text in (page.replace(b.LLMS_COMMENT, ""), llms):
+            self.assertNotIn("<!--", text)
 
     def test_long_daily_series_are_thinned_to_weeks(self):
         days = [(date(2026, 1, 1) + timedelta(days=i)).isoformat() for i in range(200)]
@@ -982,8 +1000,8 @@ class MarkdownPage(unittest.TestCase):
     def test_a_warning_line_is_quoted_and_red_text_is_bold(self):
         with mock.patch.object(b, "SECTION", [None]):
             self.assertEqual(self.md(b.line("Any fall is bad.", True, "It fell 12%.", "it fell") + b.line("It may rise.", None)),
-                             "> **There's a warning today.** It fell 12%.\n>\n> Any fall is bad.\n>\n> The test is whether it "
-                             "fell.\n\n> This needs checking by hand today.\n>\n> It may rise.\n")
+                             "> **There's a warning today.** It fell 12%.\n>\n> Any fall is bad.\n\n"
+                             "> This needs checking by hand today.\n>\n> It may rise.\n")
 
     def test_tables(self):
         html = b.table(["Company", "Cash flow ($B)"], [["MSFT", b.billions(-5.9e9, True)], ["A|B", b.not_available("x")]])

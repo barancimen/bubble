@@ -62,7 +62,7 @@ At the end of a full run, `tidy_caches` deletes the saved responses that no late
 
 `main` builds the page from `SECTIONS`, a list of headings and block functions. Each block returns HTML. If a block raises an exception, its section shows the error and the rest of the page is still built. `per_item` lets a block go on when one company or series fails, and it marks the line as needing a check by hand.
 
-`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition. It completes the sentence "The test is whether ..." and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
+`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition for a warning, and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
 
 Thresholds are constants near the top of the file, and the page text is built from them. `SETTINGS` lists them for `llms.txt`, so add a new one there too.
 
@@ -108,7 +108,7 @@ The machine is small, with one CPU and less than 300 MB of free memory, so keep 
 
 ## Writing for the page
 
-The owner wants every word on the page in plain, natural English and as short as it can be. That means full sentences, contractions where they sound natural, and no bold labels, colons before a punchline, asides in brackets or dashes, strings of semicolons or coined names. Don't give every section the same stock opening. The owner had "Worry if ..." removed for that reason. `llms.txt` can be as long as it needs to be, in the same plain English.
+The owner wants every word on the page in plain, natural English and as short as it can be. That means full sentences, contractions where they sound natural, and no bold labels, colons before a punchline, asides in brackets or dashes, strings of semicolons or coined names. Don't give every section the same stock opening. The owner had "Worry if ..." removed for that reason. `llms.txt` can be as long as it needs to be, in the same plain English. Every claim in it should come from a source the page names or from the code.
 
 ## Known gaps
 
