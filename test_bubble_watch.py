@@ -807,6 +807,22 @@ class HardwareShares(unittest.TestCase):
         self.assertIn("from the close of 2026-11-14", page)
         self.assertEqual(self.build(down=("ANT",))[1], [None, False])
 
+    def test_a_blank_latest_close_comes_from_the_price_at_the_close(self):
+        def closes(hour, minute=0, day=15, ticker="MSFT", offset=-5, last=None):
+            stamps = [int(datetime(2026, 12, d, 14, 30, tzinfo=timezone.utc).timestamp()) for d in (14, 15)]
+            at = datetime(2026, 12, day, hour, minute, tzinfo=timezone(timedelta(hours=offset)))
+            data = {"chart": {"result": [{
+                "timestamp": stamps, "indicators": {"quote": [{"close": [428.19, last]}]},
+                "meta": {"regularMarketPrice": 422.28, "regularMarketTime": int(at.timestamp()), "gmtoffset": offset * 3600}}]}}
+            with mock.patch.object(b, "fetch_json", return_value=data), mock.patch.object(b, "TODAY", date(2026, 12, 16)):
+                return b.yahoo_closes(ticker)
+        before, filled = [("2026-12-14", 428.19)], [("2026-12-14", 428.19), ("2026-12-15", 422.28)]
+        self.assertEqual(closes(16), filled)
+        self.assertEqual(closes(15, 30, ticker="005930.KS", offset=9), filled)
+        self.assertEqual(closes(15, 59), before)      # still trading when the response was saved
+        self.assertEqual(closes(16, day=14), before)  # a price from the day before
+        self.assertEqual(closes(16, last=422.5)[-1], ("2026-12-15", 422.5))  # the daily list comes first
+
     def test_asian_closes_count_once_their_markets_shut(self):
         stamps = [int(datetime(2026, 12, d, tzinfo=timezone.utc).timestamp()) for d in (15, 16)]
         data = {"chart": {"result": [{"timestamp": stamps, "indicators": {"quote": [{"close": [1.0, 2.0]}]}}]}}

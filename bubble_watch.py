@@ -470,13 +470,20 @@ def fred_series(series_id, scale=100):
 
 
 def yahoo_closes(ticker, span="1y"):
+    """[(date, close)] for each trading day. Yahoo can leave the latest day blank in its daily list for
+    many hours, so that day's close comes from its latest market price if that was set at or after the close."""
+    asian = ticker.endswith((".KS", ".T"))
     url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range={span}&interval=1d"
     r = fetch_json(url, valid=lambda d: bool((d.get("chart") or {}).get("result")))["chart"]["result"][0]
-    closes = r["indicators"]["quote"][0]["close"]
-    out = [(datetime.fromtimestamp(t, timezone.utc).date().isoformat(), c)
-           for t, c in zip(r["timestamp"], closes) if c is not None]
+    days = [datetime.fromtimestamp(t, timezone.utc).date().isoformat() for t in r["timestamp"]]
+    closes, meta = list(r["indicators"]["quote"][0]["close"]), r.get("meta", {})
+    if closes and closes[-1] is None and meta.get("regularMarketPrice") and "regularMarketTime" in meta and "gmtoffset" in meta:
+        local = datetime.fromtimestamp(meta["regularMarketTime"] + meta["gmtoffset"], timezone.utc)
+        if local.date().isoformat() == days[-1] and f"{local:%H:%M}" >= ("15:30" if asian else "16:00"):
+            closes[-1] = meta["regularMarketPrice"]
+    out = [(d, c) for d, c in zip(days, closes) if c is not None]
     # While the market is open, Yahoo's last bar is today's running price, not a close.
-    closed_by = 7 if ticker.endswith((".KS", ".T")) else 21  # UTC; Seoul and Tokyo close at 06:30
+    closed_by = 7 if asian else 21  # UTC; Seoul and Tokyo close at 06:30
     if out and out[-1][0] == TODAY.isoformat() and NOW.hour < closed_by:
         out = out[:-1]
     return out
@@ -2769,7 +2776,8 @@ def block_share_prices():
         "One month is 21 trading days and three months is 63, counted in each share's own market. The 52-week high is the "
         "highest daily close in the last year. Changes are in the currency the share trades in. The Samsung and SK hynix prices "
         "are from Seoul in won, Kioxia's is from Tokyo in yen, and TSMC's is for its New York shares. Past prices are adjusted "
-        "for share splits. If a share that a warning needs is missing, the warning can't be worked out and needs checking by hand.",
+        "for share splits. When Yahoo's list of daily closes is still blank for the latest day, that day's close is the last "
+        "price it gives for regular trading. If a share that a warning needs is missing, the warning can't be worked out and needs checking by hand.",
         "<p>Daily closes for the last 90 days, and the last close of each week before that:</p>",
         table(["Date"] + [label(t) for t in prices],
               [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
