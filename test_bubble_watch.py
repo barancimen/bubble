@@ -1014,6 +1014,14 @@ class Looks(unittest.TestCase):
         self.assertEqual(b.spread_out([50, 48, 51], 16, 200), [64, 48, 80])
         self.assertEqual(b.spread_out([198, 199], 16, 200), [184, 200])  # pushed up from the bottom edge
 
+    def test_a_credit_default_swap_chart_without_share_prices_has_one_panel(self):
+        draw = lambda closes: b.cds_signal.svg_chart("CRWV", [], closes, date(2026, 1, 1), date(2026, 12, 1))
+        self.assertIn('viewBox="0 0 960 394"', draw([(date(2026, 2, 2), 80.0), (date(2026, 2, 3), 90.0)]))
+        alone = draw([])
+        self.assertIn('viewBox="0 0 960 244"', alone)
+        self.assertNotIn("Share price", alone)
+        self.assertLess(max(float(y) for y in re.findall(r' y2?="([\d.]+)"', alone)), 244)
+
     def test_every_bar_fits_its_chart(self):
         chart = b.column_chart(["2026-06-30", "2026-09-30"], [("Spending", b.SERIES[0], [10, 40]), ("Cash", b.SERIES[1], [60, -30])],
                                b.money_b, tip=b.money_tip)

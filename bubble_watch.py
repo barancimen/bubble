@@ -3689,9 +3689,10 @@ summary{cursor:pointer}
 .narrow{display:none;max-width:480px}
 @media (max-width:800px){.wide{display:none}.narrow{display:block}}
 @media (min-width:601px){.date{white-space:nowrap}}
-/* On phones a table that is still too wide scrolls sideways by itself, not the whole page. */
-@media (max-width:600px){.glance ul{columns:1}table{font-size:14px;display:block;overflow-x:auto}td,th{padding:5px 6px}
+@media (max-width:600px){.glance ul{columns:1}table{font-size:14px}td,th{padding:5px 6px}
   .multiples>div{flex:1 1 260px;max-width:380px}}
+/* On phones a table that is still too wide scrolls sideways by itself, not the whole page. */
+@media (max-width:500px){table{display:block;overflow-x:auto}}
 a.gh{position:fixed;right:16px;bottom:16px;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
   background:#fff;color:#111}
 a.gh svg{width:24px;height:24px;fill:currentColor}

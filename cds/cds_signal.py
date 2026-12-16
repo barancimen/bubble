@@ -666,9 +666,10 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
     x = lambda d: ml + (d - start).days / span * pw
     have = [s for s in data if s.median is not None]
     closes = [(d, c) for d, c in closes if start <= d <= end and c > 0]
+    h = H if closes else pt + ph + 28  # without share prices there's no lower panel
     top, step = top or nice_pd_max(max([s.hi or s.median for s in have] + [p for _, p, _ in reported] + [0.01]))
     y = lambda p: pt + ph - min(p, top) / top * ph
-    out = [f'<svg viewBox="0 0 {w} {H}" width="100%" role="img" '
+    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" '
            f'aria-label="{esc(ticker)}: chance of default within five years by month from CDS trades and levels reported '
            f'in the news, with the stock price below" fill="{TEXT}" '
            'style="font:13px system-ui,sans-serif;display:block">']
@@ -688,7 +689,7 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
             for t, height in (PD_PANEL, PRICE_PANEL) if closes else (PD_PANEL,):
                 out.append(f'<line x1="{x(m):.1f}" x2="{x(m):.1f}" y1="{t}" y2="{t + height}" stroke="{GRID}"/>')
             if w > 600 or m.month % 6 == 1:
-                out.append(f'<text x="{x(m):.1f}" y="{H - 8}" text-anchor="middle">{m:%b} ’{m:%y}</text>')
+                out.append(f'<text x="{x(m):.1f}" y="{h - 8}" text-anchor="middle">{m:%b} ’{m:%y}</text>')
         m = (m + timedelta(days=32)).replace(day=1)
     out.append(f'<text x="0" y="13" font-weight="700">Chance of default within five years</text>')
     for i in range(round(top / step) + 1):
