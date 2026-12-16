@@ -705,6 +705,55 @@ class Adoption(unittest.TestCase):
                 b.btos()  # nothing saved to fall back on
 
 
+class HardDrives(unittest.TestCase):
+    ENDS = ["2025-06-27", "2025-10-03", "2026-01-02", "2026-04-03", "2026-07-03", "2026-10-02"]
+
+    def page(self, seagate, wd=(40, 42, 44, 46, 48, 50), ends=ENDS):
+        margins = {1137789: seagate, 106040: wd}
+
+        def concept(cik, name):
+            if margins[cik] is None:
+                raise RuntimeError("SEC 503")
+            if name == "InventoryNet":
+                return [{"end": e, "val": 1.5e9, "filed": e} for e in ends]
+            value = lambda m: 4e9 if name == b.HDD_REVENUE else 4e9 * (1 - m / 100)
+            return [{"start": (date.fromisoformat(e) - timedelta(days=90)).isoformat(), "end": e, "val": value(m), "filed": e}
+                    for e, m in zip(ends, margins[cik])]
+        with mock.patch.object(b, "sec_concept", concept), mock.patch.object(b, "TODAY", date(2026, 12, 16)), \
+                mock.patch.object(b, "STATUS", []), mock.patch.object(b, "SECTION", [("Drives", "drives")]), \
+                mock.patch.object(b, "WARNINGS", []):
+            return b.page_version(b.block_hard_drives()), b.STATUS[-1][2]
+
+    def test_rising_margins_are_fine(self):
+        page, crossed = self.page((35, 37, 39, 41, 43, 45))
+        self.assertIs(crossed, False)
+        self.assertIn("Gross margin was 45.0% at Seagate and 50.0% at Western Digital. Both are higher than in any of the four "
+                      "quarters before.", page)
+
+    def test_a_margin_well_below_its_recent_best_is_a_warning(self):
+        page, crossed = self.page((35, 37, 39, 41, 40, 39.4))
+        self.assertIs(crossed, True)
+        self.assertIn('<span class="bad">39.4%</span>', page)
+        self.assertIn("Seagate's is 1.6 points below its best of the four quarters before.", page)
+        self.assertIs(self.page((35, 37, 39, 41, 40, 39.6))[1], False)  # 1.4 points
+
+    def test_a_maker_that_cannot_be_read_leaves_the_other(self):
+        page, crossed = self.page((35, 37, 39, 41, 43, 45), None)
+        self.assertIsNone(crossed)
+        self.assertIn("Western Digital couldn't be read today.", page)
+        self.assertIs(self.page((35, 37, 39, 41, 40, 30), None)[1], True)
+
+    def test_a_missing_quarter_needs_checking(self):
+        self.assertIsNone(self.page((35, 37, 41, 43, 45), (40, 42, 46, 48, 50), self.ENDS[:2] + self.ENDS[3:])[1])
+
+    def test_western_digital_starts_after_the_split(self):
+        ends = ["2024-12-27", "2025-03-28"]
+        facts = lambda cik, name: [{"start": (date.fromisoformat(e) - timedelta(days=90)).isoformat(), "end": e, "val": 1e9,
+                                    "filed": e} for e in ends]
+        with mock.patch.object(b, "sec_concept", facts):
+            self.assertEqual(list(b.drive_maker(*b.HDD_MAKERS[1][1:])), ["2025-03-28"])
+
+
 class Payback(unittest.TestCase):
     """Capex of $10B a quarter needs 40 x 2/7 = $11.4B of new revenue a year."""
 

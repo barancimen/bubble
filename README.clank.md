@@ -8,7 +8,7 @@ Each signal gets a section with a chart or table and one or more warning lines. 
 
 The page is short on purpose. `llms.txt` has the same signals and verdicts, and adds the exact test behind each warning, the method, the background and the full data.
 
-The signals come from three sources. The first is Ares's Fall 2026 newsletter "In the Gaps", which is about the debt financing AI data centers. The second is Groundbreaker. The third is John Hempton's interview "Why Data Centres Will Change the World and Bankrupt Their Builders", whose link is stored as `HEMPTON_URL`. Hempton argues that computing power is expensive to build, cheap to run and sold in competition, so its builders lose money once supply catches up with demand.
+The signals come mostly from three sources. The first is Ares's Fall 2026 newsletter "In the Gaps", which is about the debt financing AI data centers. The second is Groundbreaker. The third is John Hempton's interview "Why Data Centres Will Change the World and Bankrupt Their Builders", whose link is stored as `HEMPTON_URL`. Hempton argues that computing power is expensive to build, cheap to run and sold in competition, so its builders lose money once supply catches up with demand. The owner suggested the hard drive signal.
 
 | Section | Data | Function |
 |---|---|---|
@@ -23,10 +23,11 @@ The signals come from three sources. The first is Ares's Fall 2026 newsletter "I
 | Contract backlog | SEC EDGAR | `block_backlog` |
 | Commitments not on the balance sheet | SEC EDGAR | `block_commitments` |
 | GPU rental prices, on demand, spot and reserved | GetDeploying CSV files | `block_gpu_prices` |
+| Hard drive makers' margins, from Seagate and Western Digital | SEC EDGAR | `block_hard_drives` |
 | Investment in computers and software as a share of GDP | FRED | `block_buildout` |
 | Businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
-| Annuity sales | LIMRA press releases, read by DeepSeek, and an eighth news feed | `block_annuities` |
-| News, in seven feeds | Google News RSS, judged by DeepSeek | `block_news` |
+| Annuity sales | LIMRA press releases, read by DeepSeek, and a ninth news feed | `block_annuities` |
+| News, in eight feeds | Google News RSS, judged by DeepSeek | `block_news` |
 
 None of these needs an API key except DeepSeek, which reads its key from `DEEPSEEK_API_KEY` or `.deepseek_api_key`.
 
@@ -94,7 +95,7 @@ DTCC doesn't report who paid a trade's up-front payment, and the two readings ca
 
 DeepSeek is used in three places, always as `deepseek-flash`. `check_model` stops each use if that name no longer points at `DEEPSEEK_MODEL_NAME`. Its answers are checked against the source text before they are used.
 
-For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Google News searches, the rule the model is given, the rule shown on the page and the background for `llms.txt`. Changing the model's rule or `CLASSIFY_INSTRUCTIONS` changes `criteria_hash`, which makes the model judge every stored story in that feed again. Changing the title or the last two costs nothing. The page shows the newest `VISIBLE_FLAGGED` flagged stories in each feed and folds the full list away. `MAX_HEADLINES` caps the headlines per run at 700, shared fairly between feeds.
+For the news feeds, each entry in `HEADLINE_FEEDS` has an id, a title, the Google News searches, the rule the model is given, the rule shown on the page and the background for `llms.txt`. Changing the model's rule or `CLASSIFY_INSTRUCTIONS` changes `criteria_hash`, which makes the model judge every stored story in that feed again. Changing the title or the last two costs nothing. The page shows the newest `VISIBLE_FLAGGED` flagged stories in each feed and folds the full list away. `MAX_HEADLINES` caps the headlines per run at 750, shared fairly between feeds.
 
 ## Checking a change
 

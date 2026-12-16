@@ -66,6 +66,7 @@ GPU_SPOT_MIN_SELLERS = 5     # weeks with fewer spot sellers are too thin to com
 SEC_STALE_DAYS = 140      # a newest filed quarter older than this gets a warning
 REVENUE_PER_CAPEX = 2 / 7    # Hempton: about $7 trillion of AI capex needs about $2 trillion of revenue a year
 BUILDOUT_DROP_PTS = 0.25     # tech investment this many points of GDP below its high of the last two years
+HDD_MARGIN_DROP_PTS = 1.5    # a hard drive maker's gross margin this many points below its best of the four quarters before
 ADOPTION_BACK = 6            # surveys (about three months) over which business use of AI should still be rising
 
 # John Hempton (Bronte Capital) on the Joe Walker Podcast: "Why Data Centres Will Change the World and
@@ -87,6 +88,10 @@ HYPERSCALERS = [  # ticker, SEC CIK, XBRL concept the company uses for capex
 BACKLOG = [("ORCL", 1341439), ("MSFT", 789019), ("GOOGL", 1652044), ("AVGO", 1730168), ("CRWV", 1769628)]
 GUARANTORS = [("GOOGL", 1652044, "Alphabet"), ("AVGO", 1730168, "Broadcom")]  # tag their guarantees as Nvidia does
 NVDA_CIK = 1045810
+# Hard drive makers that file with the SEC, and the first quarter end to use. Western Digital's earlier
+# figures mix in Sandisk, the flash memory business it split off in February 2025.
+HDD_MAKERS = [("Seagate", 1137789, "2015"), ("Western Digital", 106040, "2025-03-28")]
+HDD_REVENUE, HDD_COST = "RevenueFromContractWithCustomerExcludingAssessedTax", "CostOfGoodsAndServicesSold"
 COMMITMENTS = [  # ticker, CIK, concept, what the company's filings say the tagged figure is
     ("GOOGL", 1652044, "LongTermPurchaseCommitmentAmount", "Purchase commitments, mostly long-term supply agreements"),
     ("META", 1326801, "UnrecordedUnconditionalPurchaseObligationBalanceSheetAmount",
@@ -123,7 +128,7 @@ DEEPSEEK_MODEL = "deepseek-flash"
 DEEPSEEK_MODEL_NAME = "DeepSeek-V4.1-Flash"
 DEEPSEEK_KEY_FILE = os.path.join(HERE, ".deepseek_api_key")
 DEEPSEEK_TIMEOUT = 600
-MAX_HEADLINES = 700       # across all feeds; Google News returns at most 100 per search
+MAX_HEADLINES = 750       # across all feeds; Google News returns at most 100 per search
 VISIBLE_FLAGGED = 3       # flagged stories shown per feed; the full list is folded away
 HEADLINE_STORE = os.path.join(HERE, "data", "headlines.json")
 STORE_DAYS = 90           # forget headlines not seen for this long
@@ -1417,6 +1422,76 @@ def block_backlog():
     return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
 
 
+def drive_maker(cik, first):
+    """{quarter end: (revenue, gross margin in %, inventory or None)} from the quarter ending `first` on."""
+    rev, cost = (quarterly_flows(sec_concept(cik, c)) for c in (HDD_REVENUE, HDD_COST))
+    stock = point_in_time(sec_concept(cik, "InventoryNet"))
+    return {e: (v, (1 - cost[e] / v) * 100, stock.get(e)) for e, v in rev.items() if e >= first and e in cost}
+
+
+def block_hard_drives():
+    """Whether hard drives are still scarce, from what their makers earn on them."""
+    rows, history, crossed, unknown, missing, margins, below, notes = [], [], [], [], [], [], [], ""
+    for (name, *_), quarters, err in per_item(HDD_MAKERS, lambda it: f"{it[0]}'s revenue and costs",
+                                              lambda it: drive_maker(it[1], it[2])):
+        if err or not quarters:
+            missing.append(name)
+            rows.append([name, not_available(err)] + ["n/a"] * 4)
+            continue
+        ends = list(quarters)
+        last, before = ends[-1], ends[-5:-1]
+        revenue, margin, _ = quarters[last]
+        yoy = lambda e: pct((quarters[e][0] / prior - 1) * 100
+                            if (prior := year_earlier({x: q[0] for x, q in quarters.items()}, e)) else None, True)
+        best = max(quarters[e][1] for e in before) if len(before) == 4 and consecutive(before + [last]) else None
+        low = best is not None and best - margin >= HDD_MARGIN_DROP_PTS
+        if best is None:
+            unknown.append(name)
+        else:
+            if low:
+                crossed.append(name)
+            margins.append(f"{margin:.1f}% at {name}")
+            if margin < best:
+                below.append(f" {name}'s is {best - margin:.1f} points below its best of the four quarters before.")
+        notes += stale(last, f"{name}'s revenue")
+        shown = f"{margin:.1f}%"
+        rows.append([name, esc(last), f"${revenue / 1e9:.2f}B", yoy(last), f'<span class="bad">{shown}</span>' if low else shown,
+                     f"{best:.1f}%" if best is not None else "n/a"])
+        for e in ends[-HISTORY_QUARTERS:]:
+            v, m, stock = quarters[e]
+            history.append([name, e, f"{v / 1e9:.2f}", yoy(e), f"{m:.1f}%", f"{stock / 1e9:.2f}" if stock else ""])
+    out = table(["Company", "Latest quarter", "Revenue", "vs a year earlier", "Gross margin", "Best of the four quarters before"],
+                rows)
+    out += line(
+        "While data centers buy every drive they can get, the makers can keep raising prices. "
+        f"A margin {HDD_MARGIN_DROP_PTS} points below its recent best would suggest that's ending.",
+        True if crossed else (None if unknown or missing else False),
+        (f"Gross margin was {and_list(margins)}." if margins else "")
+        + ("".join(below) or (" Both are higher than in any of the four quarters before." if len(margins) == 2 else ""))
+        + (f" {and_list(unknown)} {'hasn' if len(unknown) == 1 else 'haven'}'t filed five consecutive quarters." if unknown else "")
+        + unavailable(missing) + notes,
+        f"either company's gross margin in its newest quarter is {HDD_MARGIN_DROP_PTS} points or more below its highest in the "
+        "four quarters before")
+    out += background(
+        'In December 2026 <a href="https://www.techpowerup.com/355785/seagate-sold-out-its-2027-hdd-production-sees-room-for-'
+        'higher-prices">Seagate said</a> it had already sold everything it will make in 2027 and could raise prices further. '
+        "If AI spending slows, orders for drives should slow too. Being sold out isn't a figure the companies file, so this "
+        "section follows their margins, and the section on hard drive news looks for reports of orders or prices being cut.",
+        "Gross margin is the share of revenue left after the cost of making the drives. It's worked out here from the revenue "
+        "and cost of sales in SEC filings, so it can differ slightly from the adjusted figure in the companies' press releases.",
+        "In the last slump Seagate crossed this line in the quarter to April 1, 2022, and its quarterly revenue nearly halved "
+        "by September 2023. Hard drives have always gone through booms and slumps, though. Seagate was past the line in 30 of "
+        "the 65 quarters from late 2010 to October 2026, so a warning here means more when other sections show one too. A plain "
+        "fall in revenue isn't used because revenue often dips in the quarter to March.",
+        "These figures cover all the drives the companies sell, not only those for data centers. Western Digital's start in March "
+        "2025 because it split off its flash memory business, Sandisk, that February. Toshiba, the third maker, doesn't file "
+        "with the SEC.",
+        f"<p>Up to {HISTORY_QUARTERS} quarters for each company, with revenue and inventories in $ billions. Rising inventories "
+        "can mean drives are no longer selling as fast as they're made.</p>",
+        table(["Company", "Quarter ending", "Revenue", "vs a year earlier", "Gross margin", "Inventories"], history))
+    return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
+
+
 def block_commitments():
     brief, rows, history = [], [], []
     fetched = per_item(COMMITMENTS, lambda it: f"{it[0]}'s commitments",
@@ -2431,6 +2506,18 @@ HEADLINE_FEEDS = [
      "Signs of a glut include idle capacity, price cuts, cancelled contracts, bankruptcies and write-downs of AI chips.",
      "John Hempton's argument is that once supply outruns demand, prices fall toward running costs and owners who borrowed to "
      "build can't pay."),
+    ("I", "News about hard drive supply",
+     ['(Seagate OR "Western Digital" OR Toshiba) ("hard drive" OR "hard drives" OR HDD OR nearline) ("sold out" OR '
+      '"lead times" OR backlog OR "long-term agreements" OR "supply agreements") when:30d',
+      '(Seagate OR "Western Digital" OR Toshiba) ("hard drive" OR "hard drives" OR HDD OR nearline) (oversupply OR glut OR '
+      '"order cuts" OR "cancel orders" OR "weaker demand" OR "demand slows" OR "inventory correction" OR "price cuts") when:30d'],
+     "a customer cancelling, cutting or delaying orders or supply agreements for data center hard drives; or Seagate, Western "
+     "Digital or Toshiba reporting unsold or idle capacity, cutting prices to data center customers, or lowering its forecast "
+     "because demand is weaker (not reports that drives are sold out or that prices are rising, and not shop discounts)",
+     "This looks for cancelled orders, price cuts or unsold drives, which would mean the makers no longer sell out far "
+     "ahead.",
+     "The searches also find reports that drives are still sold out, which aren't flagged but show how far ahead the makers "
+     "say they've sold."),
     ("H", "News of lenders pulling back from data centers",
      ['"data center" (loan OR loans OR CMBS OR ABS OR bonds) ("below par" OR "cents on the dollar" OR '
       '"struggle to sell" OR "pull back" OR "pulls back" OR "pulled back") when:30d',
@@ -3241,8 +3328,9 @@ SECTIONS = [
         ("Contract backlog", block_backlog),
         ("Commitments not on the balance sheet", block_commitments),
     ]),
-    ("3. Computing power", [
+    ("3. Computing power and storage", [
         ("GPU rental prices", block_gpu_prices),
+        ("Hard drive makers' margins", block_hard_drives),
         ("Investment in computers and software", block_buildout),
         ("Businesses using AI", block_adoption),
     ]),
@@ -3346,7 +3434,7 @@ def summary():
 INTRODUCTION = (
     "<p>There's no overall score. Each signal is compared with its own warning line, and the lines are this page's own "
     "choices. A warning means one measure has moved the way it would be expected to in a bust.</p>"
-    "<p>The signals come from three sources.</p><ul>"
+    "<p>The signals come mostly from three sources.</p><ul>"
     f'<li>Ares\'s Fall 2026 newsletter <a href="{ARES_URL}">In the Gaps</a> is about the debt that pays for AI data '
     "centers.</li>"
     f'<li><a href="{GROUNDBREAKER_URL}">Groundbreaker\'s articles on AI</a> compare the prices of credit default swaps with '
@@ -3370,6 +3458,7 @@ SETTINGS = [  # what llms.txt lists as the page's thresholds: value, meaning
     (f"{GPU_DROP_13W_PCT}%", "Fall in the on-demand price of a GPU over 13 weeks"),
     (f"{GPU_SPOT_DROP_13W_PCT}%", "Fall in the spot price of a GPU over 13 weeks"),
     (f"{GPU_SPOT_MIN_SELLERS} sellers", "Fewest spot sellers a week needs to be compared"),
+    (f"{HDD_MARGIN_DROP_PTS} points", "Fall in a hard drive maker's gross margin from its best of the four quarters before"),
     (f"{BUILDOUT_DROP_PTS} points", "Fall in tech investment as a share of GDP from its two-year high"),
     (f"{ADOPTION_BACK} surveys", "Gap between the two averages of businesses using AI"),
     (f"{SEC_STALE_DAYS} days", "Age at which a company's newest quarterly figures are called unusually old"),
@@ -3387,6 +3476,8 @@ def sources_table():
     rows += [[f"{t} guarantees", sec(c, "GuaranteeObligationsMaximumExposure")] for t, c, _ in GUARANTORS]
     rows += [[f"{t} backlog", sec(c, "RevenueRemainingPerformanceObligation")] for t, c in BACKLOG]
     rows += [[f"{t} commitments", sec(c, x)] for t, c, x, _ in COMMITMENTS]
+    rows += [[f"{name} {what}", sec(c, x)] for name, c, _ in HDD_MAKERS
+             for what, x in (("revenue", HDD_REVENUE), ("cost of sales", HDD_COST), ("inventories", "InventoryNet"))]
     rows += [["BBB spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A4CBBB"],
              ["High-yield spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"],
              ["US GDP", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=GDP"]]
