@@ -4,7 +4,7 @@ This repo builds a single web page that tracks signs that the AI investment boom
 
 ## What the page shows
 
-Each signal gets a section with a chart or table and one or more warning lines. A warning line says whether there's a warning today, no warning, or something that needs checking by hand, then what the figures say and why they matter. There is no overall score. A list at the top of the page sorts every section by the most serious state of its lines.
+Each signal gets a section with a chart or table and one or more warning lines. A warning line says whether there's a warning today, no warning, or something that needs checking by hand, then what the figures say and why they matter. There is no overall score. A menu at the top of the page says how many sections have a warning and lists every section by the most serious state of its lines. The background of a section gets redder the further its worst reading is past that section's own limit.
 
 The page is short on purpose. `llms.txt` has the same signals and verdicts, and adds the exact test behind each warning, the method, the background and the full data.
 
@@ -65,7 +65,7 @@ At the end of a full run, `tidy_caches` deletes the saved responses that no late
 
 `main` builds the page from `SECTIONS`, a list of headings and block functions. Each block returns HTML. If a block raises an exception, its section shows the error and the rest of the page is still built. `per_item` lets a block go on when one company or series fails, and it marks the line as needing a check by hand.
 
-`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition for a warning, and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the menu at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
+`line(rule, crossed, detail, test, times)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition for a warning, and only goes in `llms.txt`. `times` is how many times its limit the reading has reached. Where one company is enough for a warning it's the number of companies, where any fall is a warning it comes from `any_fall`, and in the news it's half the number of flagged stories. Each call is also recorded in `STATUS`, which `glance` uses for the menu at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
 
 Thresholds are constants near the top of the file, and the page text is built from them. `SETTINGS` lists them for `llms.txt`, so add a new one there too.
 
@@ -81,6 +81,7 @@ The page should be readable at a glance. These are the conventions for its looks
 
 - Text is `#111` or `#333`, and nothing is smaller than 13px on a wide screen. The grid lines of a chart are the only pale thing on the page.
 - `line` gives each box a `data-state` of `warning`, `check` or `fine`, and `glance` does the same for its count and its three lists. `CSS` turns that into a color and an icon beside the words. The icons come from the style sheet, so they stay out of `llms.txt`. `Markdown` looks for `class="line"` exactly, so don't add a second class to the box.
+- `section` puts each section on its background, and `redness` turns `times` into a shade from 0 to 1. The worst line counts. A numbered heading takes the average of its sections, leaving out those that can only be checked by hand. The strongest shade is still pale, so that text and charts stay readable on it.
 - `table` finds the columns of numbers and the page aligns them on the right.
 - A chart has one axis, from zero, with about five horizontal lines and the latest values written beside the marks in bold. Two measures with different units get two panels, as in the credit default swap charts. Don't give one chart two axes.
 - `SERIES` holds the chart colors in the order to use them. They were checked as a set for color blindness, for 3:1 contrast on white and against the red of a warning, so check them again if you change one. `cds/cds_signal.py` uses the first two.

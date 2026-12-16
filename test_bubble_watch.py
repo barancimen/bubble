@@ -999,7 +999,7 @@ class Glance(unittest.TestCase):
     def test_lines_are_recorded_under_the_section_being_built(self):
         with mock.patch.object(b, "STATUS", []), mock.patch.object(b, "SECTION", [("GPU rental prices", "gpu-rental-prices")]):
             b.line("Rule.", True, " Detail. ", "it fell")
-            self.assertEqual(b.STATUS, [("GPU rental prices", "gpu-rental-prices", True, "Detail.", "it fell")])
+            self.assertEqual(b.STATUS, [("GPU rental prices", "gpu-rental-prices", True, "Detail.", "it fell", 1)])
             self.assertIn("| GPU rental prices | **Warning** | Detail. | It fell. |", b.markdown(b.summary()))
 
 
@@ -1014,6 +1014,26 @@ class Looks(unittest.TestCase):
         self.assertNotIn("data-state", b.no_line("No set level."))
         with mock.patch.object(b, "STATUS", [("Spreads", "spreads", False), ("Capex", "capex", True)]):
             self.assertLess(b.glance().index('data-state="warning"'), b.glance().index('data-state="fine"'))
+
+    def test_a_worse_warning_is_redder(self):
+        reds = [b.redness(times) for times in (0, 1, 1.25, 2, 2.5, 40)]
+        self.assertEqual(reds, sorted(reds))
+        self.assertEqual((reds[0], reds[1], reds[-1]), (0, 0.35, 1))
+        self.assertEqual(b.redness(0.5), 0.35)  # one flagged story is half of two, and still a warning
+        self.assertEqual((b.any_fall(0), b.any_fall(-10)), (1, 2))
+
+    def test_a_section_is_as_red_as_its_worst_line(self):
+        with mock.patch.object(b, "STATUS", []), mock.patch.object(b, "SECTION", [("Spreads", "spreads")]):
+            lines = b.line("Rule.", False, times=9) + b.line("Rule.", True, times=2) + b.line("Rule.", True)
+            self.assertEqual(b.section(lines), f'<div class="part" style="--bad:0.85"><h3 id="spreads">Spreads</h3>{lines}</div>')
+            b.SECTION[0] = ("Capex", "capex")
+            self.assertTrue(b.section(b.line("Rule.", False, times=9)).startswith('<div class="part"><h3 id="capex">'))
+            b.SECTION[0] = ("Annuities", "annuities")
+            self.assertTrue(b.section(b.line("Rule.", None)).startswith('<div class="part"><h3'))
+            self.assertEqual(b.rednesses(b.STATUS), {"spreads": 0.85, "capex": 0})  # annuities can't be judged
+            b.SECTION[0] = ("Swaps", "swaps")  # no warning line at all
+            self.assertEqual(b.section("x"), '<div class="part"><h3 id="swaps">Swaps</h3>x</div>')
+            self.assertEqual(b.markdown(b.section("<p>x</p>")), "### Swaps\n\nx\n")
 
     def test_columns_of_numbers_are_found(self):
         rows = [["1", "46bp", "AAA", "4 below", "$2.78", "+34.3%", "2026-09-30", "n/a"],

@@ -4,7 +4,7 @@
 Fetches raw signals from free public sources and writes two versions of one page
 next to this script: dashboard.html, a short one for people, and llms.txt, a long one
 in Markdown for language models, with the method, background and full data behind each
-signal. Each signal has its own warning line; there is no score. The signals follow Ares's Fall 2026 "In the Gaps" newsletter and John
+signal. Each signal has its own warning line; there is no overall score. The signals follow Ares's Fall 2026 "In the Gaps" newsletter and John
 Hempton's 2026 interview on the Joe Walker Podcast (HEMPTON_URL below).
 
 Run from cron once or twice a day, e.g. at 03:00 and 15:00 UTC; by 15:00 FRED has usually posted the day's spreads (the server's clock is UTC):
@@ -612,7 +612,7 @@ def background(*parts):
         p if p.startswith("<") and not p.startswith("<a ") else f"<p>{p}</p>" for p in parts if p))
 
 
-STATUS = []        # (section title, anchor, crossed, detail, test) for every warning line on the page, in order
+STATUS = []        # (section title, anchor, crossed, detail, test, times) for every warning line on the page, in order
 SECTION = [None]   # (title, anchor) of the section being built, set by main() and block_news()
 
 
@@ -624,21 +624,56 @@ def slug(title):
 STATES = {True: "warning", None: "check", False: "fine"}  # a warning line's crossed -> its data-state
 
 
-def line(rule, crossed, detail="", test=""):
+def line(rule, crossed, detail="", test="", times=1):
     """The warning line for one signal: whether it is crossed now (crossed=None means the reader
     has to check it by hand), what the figures say (detail), and why that matters or how far is too
     far (rule). Both are whole sentences. Keep them short and leave the reasoning to background().
-    test is the exact condition for a warning, for the table at the top of llms.txt. The data-state
-    attribute gives the box its color and icon (see CSS)."""
+    test is the exact condition for a warning, for the table at the top of llms.txt. times is
+    how many times its limit a warning's reading has reached, which sets how red the section's
+    background is: the number of companies if one is enough for a warning, or any_fall() if there's
+    no limit to divide by. The data-state attribute gives the box its color and icon (see CSS)."""
     detail = detail.strip()
     if SECTION[0]:
-        STATUS.append((*SECTION[0], crossed, detail, test))
+        STATUS.append((*SECTION[0], crossed, detail, test, times if crossed else 0))
     if crossed is None:
         status = "This needs checking by hand today."
     else:
         status = '<span class="bad">There\'s a warning today.</span>' if crossed else "There's no warning today."
     return (f'<div class="line" data-state="{STATES[crossed]}"><p>{status}{" " * bool(detail)}{detail}</p>'
             f"<p>{rule}</p></div>")
+
+
+def any_fall(percent):
+    """line()'s times for a signal where any fall is a warning. A fall of 10% counts as twice the limit."""
+    return 1 + abs(percent) / 10
+
+
+def redness(times):
+    """How red the background of a section is, from 0 (white) to 1, for a warning that has reached
+    times its limit. It starts at 0.35 and is at its reddest from about 2.5 times the limit."""
+    return min(1, 0.35 + 0.5 * math.log2(max(1, times))) if times else 0
+
+
+def rednesses(status):
+    """The redness of each section in part of STATUS, set by its worst line. A section that can only
+    be checked by hand today is left out, because nobody knows how bad it is."""
+    known = {}
+    for _, anchor, crossed, _, _, times in status:
+        if crossed is not None:
+            known[anchor] = max(known.get(anchor, 0), redness(times))
+    return known
+
+
+def shade(red):
+    """The style attribute that gives a section or its heading its background (see --bad in CSS)."""
+    return f' style="--bad:{red:.2f}"' if red else ""
+
+
+def section(html_):
+    """The section being built, with its heading, on a background as red as its warnings are bad."""
+    title, anchor = SECTION[0]
+    red = rednesses(s for s in STATUS if s[1] == anchor).get(anchor, 0)
+    return f'<div class="part"{shade(red)}><h3 id="{anchor}">{esc(title)}</h3>{html_}</div>'
 
 
 def no_line(text):
@@ -1115,14 +1150,16 @@ def block_hyperscalers():
         "It would take two quarters in a row of spending less than a year earlier at one of them. Companies announce cuts on "
         "earnings calls months before they show up here.",
         True if capex_down else (None if unknown or missing else False), detail,
-        "any one company's capital spending was lower than in the same quarter a year earlier in both of its last two quarters")
+        "any one company's capital spending was lower than in the same quarter a year earlier in both of its last two quarters",
+        len(capex_down))
     out += line(
         "Below zero means a company's spending and lease payments used more cash than its business brought in over the year.",
         True if fcf_negative else (None if fcf_unknown or missing else False),
         (f"Free cash flow over the last four quarters was negative at {and_list(fcf_negative)}." if fcf_negative else "")
         + (f" There's no four-quarter figure for {and_list(fcf_unknown)}." if fcf_unknown else "")
         + unavailable(missing),
-        "any one company's free cash flow adds up to less than zero over its last four quarters")
+        "any one company's free cash flow adds up to less than zero over its last four quarters",
+        len(fcf_negative))
     out += background(
         "Capital spending is what these companies pay for data centers, chips and other equipment. Ares expects disappointing "
         "AI revenue to make boards cut back. Microsoft, Alphabet, Amazon and Meta report around the end of January, April, July and October, and "
@@ -1224,7 +1261,7 @@ def block_payback():
            if unknown else "")
         + unavailable(missing) + notes,
         "any one company's revenue over its last four quarters, minus its revenue over the four before, is less than 2/7 of "
-        "its capital spending over the last four")
+        "its capital spending over the last four", len(short))
     out += background(
         "Hempton reckons the $7 trillion or so of AI spending planned through 2030 needs about $2 trillion a year in "
         f"revenue, because the chips wear out in about five years and are expensive to run. That's where the {cents} come "
@@ -1257,7 +1294,7 @@ def block_nvidia():
                 (f"The last two filed quarters, to {day(ends[-2])} and {day(ends[-1])}, aren't consecutive."
                  if gap else f"Revenue {moved(change)} on the quarter before.")
                 + stale(ends[-1], "Nvidia's revenue"),
-                "Nvidia's revenue in its newest quarter is lower than in the quarter before")
+                "Nvidia's revenue in its newest quarter is lower than in the quarter before", any_fall(change or 0))
     try:  # the receivables shouldn't take the revenue line down with them
         ar, ar_err = point_in_time(sec_concept(NVDA_CIK, "AccountsReceivableNetCurrent")), None
     except Exception as e:
@@ -1336,7 +1373,7 @@ def receivables_line(rev, ar, err=None):
     high = max(ends[i - DSO_LOOKBACK:i], key=dso.get)
     return line(rule, verdict,
                 f"Customers owed {dso[last]:.1f} days of sales on {day(last)}. The previous three-year high was "
-                f"{dso[high]:.1f}, on {day(high)}.", test)
+                f"{dso[high]:.1f}, on {day(high)}.", test, dso[last] / dso[high])
 
 
 NVDA_FINANCING = [  # XBRL concept, what the figure is, a short name for sentences
@@ -1395,9 +1432,11 @@ def block_nvidia_financing():
     elif (TODAY - date.fromisoformat(ends[-1])).days > SEC_STALE_DAYS:
         out += line(rule, None, f"The newest figure is for the quarter to {day(ends[-1])}.", test)
     else:
+        held = sum(latest[c][1] for c, *_ in NVDA_FINANCING[:2] if c in latest)  # the stakes, not the guarantees
         out += line(rule, gains[ends[-1]] < 0,
                     f"Nvidia had {gain(ends[-1])} on its investments in the quarter to {day(ends[-1])}"
-                    + (f", after {gain(ends[-2])} the quarter before." if len(ends) > 1 and consecutive(ends[-2:]) else "."), test)
+                    + (f", after {gain(ends[-2])} the quarter before." if len(ends) > 1 and consecutive(ends[-2:]) else "."), test,
+                    any_fall(gains[ends[-1]] / held * 100 if held else 0))
     cell = lambda v: "" if v is None else f"{v / 1e9:,.2f}"
     history = joined([kept.get(c, {}) for c, *_ in NVDA_FINANCING] + [gains])[-HISTORY_QUARTERS:] if kept or gains else []
     out += background(
@@ -1471,7 +1510,7 @@ def block_backlog():
         + (f" Backlog dipped in the latest quarter at {and_list(dipped)}." if dipped else "")
         + (f" A quarter is missing from {and_list(unknown)}'s latest figures." if unknown else "")
         + unavailable(missing) + notes,
-        "any one company's backlog is lower than a year earlier, or fell in each of its last two quarters")
+        "any one company's backlog is lower than a year earlier, or fell in each of its last two quarters", len(crossed))
     out += background(
         "Much of this backlog is reportedly computing power promised to OpenAI and Anthropic, like OpenAI's $300B deal with "
         "Oracle, so a lasting fall can mean those deals are being cut back. CoreWeave's backlog also secures its GPU loans.",
@@ -1512,7 +1551,7 @@ def block_hardware_shares():
         gap < 0 if fresh else None,
         f"Anthropic closed at ${price:,.2f} on {day(ends['ANT'])}, {abs(gap):.1f}% {'below' if gap < 0 else 'above'} its IPO "
         f"price of ${ANTHROPIC_IPO_PRICE}." if fresh else "There's no recent price for Anthropic today.",
-        f"Anthropic's latest close is below its IPO price of ${ANTHROPIC_IPO_PRICE}")
+        f"Anthropic's latest close is below its IPO price of ${ANTHROPIC_IPO_PRICE}", any_fall(gap or 0))
 
     makers = [t for t, _ in HARDWARE]
     lacking = [names[t] for t in makers if moves.get(t) is None]
@@ -1524,7 +1563,8 @@ def block_hardware_shares():
         None if lacking else average <= -HARDWARE_DROP_PCT,
         f"There's no one-month change today for {and_list(lacking)}." if lacking else
         f"Over the last month the {len(makers)} hardware makers {moved(average)} on average, and {fell} of them fell.",
-        f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days")
+        f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days",
+        -(average or 0) / HARDWARE_DROP_PCT)
     below = [d for d, c in prices.get("ANT", {}).items() if c < ANTHROPIC_IPO_PRICE]
     listed = thinned(set().union(*prices.values()))
     out += background(
@@ -1579,7 +1619,7 @@ def margin_history(name, quarters):
 
 def block_hard_drives():
     """Whether hard drives are still scarce, from what their makers earn on them."""
-    rows, history, crossed, unknown, missing, margins, below, notes, past = [], [], [], [], [], [], [], "", ""
+    rows, history, crossed, unknown, missing, margins, below, notes, past, worst = [], [], [], [], [], [], [], "", "", 0
     for (name, *_), quarters, err in per_item(HDD_MAKERS, lambda it: f"{it[0]}'s revenue and costs",
                                               lambda it: drive_maker(it[1], it[2])):
         if err or not quarters:
@@ -1597,6 +1637,7 @@ def block_hard_drives():
         if drop is None:
             unknown.append(name)
         else:
+            worst = max(worst, drop)
             if low:
                 crossed.append(name)
             margins.append(f"{margin:.1f}% at {name}")
@@ -1620,7 +1661,7 @@ def block_hard_drives():
         + (f" {and_list(unknown)} {'hasn' if len(unknown) == 1 else 'haven'}'t filed five consecutive quarters." if unknown else "")
         + unavailable(missing) + notes,
         f"either company's gross margin in its newest quarter is {HDD_MARGIN_DROP_PTS} points or more below its highest in the "
-        "four quarters before")
+        "four quarters before", worst / HDD_MARGIN_DROP_PTS)
     out += background(
         'In December 2026 <a href="https://www.techpowerup.com/355785/seagate-sold-out-its-2027-hdd-production-sees-room-for-'
         'higher-prices">the press reported</a> that Seagate had sold out its 2027 production of hard drives for data centers '
@@ -1771,7 +1812,7 @@ def block_gpu_prices():
         (f"The on-demand price fell {GPU_DROP_13W_PCT}% or more over 13 weeks for {and_list(crossed)}."
          if crossed else ranged("on-demand", changes)) + unavailable(missing),
         f"any GPU's average on-demand price over the last {GPU_AVG_WEEKS} weeks is {GPU_DROP_13W_PCT}% or more below its "
-        f"average over the {GPU_AVG_WEEKS} weeks ending 13 weeks earlier")
+        f"average over the {GPU_AVG_WEEKS} weeks ending 13 weeks earlier", -min(changes, default=0) / GPU_DROP_13W_PCT)
     if spot_rows:
         out += for_llms("<h4>Spot and reserved prices</h4>" + table(
             ["GPU", "Latest weekly spot median ($/hour)", "Spot as % of on-demand", "13-week change",
@@ -1785,7 +1826,7 @@ def block_gpu_prices():
                "spot sellers in some of the weeks compared." if spot_thin else ""),
             f"any GPU's average spot price over the last {GPU_AVG_WEEKS} weeks is {GPU_SPOT_DROP_13W_PCT}% or more below its "
             f"average over the {GPU_AVG_WEEKS} weeks ending 13 weeks earlier, with {GPU_SPOT_MIN_SELLERS} or more sellers in "
-            "every one of those weeks")
+            "every one of those weeks", -min(spot_changes, default=0) / GPU_SPOT_DROP_13W_PCT)
     out += background(
         "These are advertised prices to rent one GPU for an hour. On demand means no commitment. Spot capacity also has no "
         "commitment but can be taken back at any time, so it's what providers couldn't sell any other way. Reserved means a "
@@ -1856,7 +1897,7 @@ def block_buildout():
             raise RuntimeError(f"too little history for {item[0]}")
         return pts
 
-    rows, lines, missing, verdict, detail, history, notes = [], [], [], None, "", "", ""
+    rows, lines, missing, verdict, detail, history, notes, drop = [], [], [], None, "", "", "", 0
     fetched = per_item(BUILDOUT, lambda it: f"FRED series {it[0]}", share)
     for i, ((sid, name, short), pts, err) in enumerate(fetched):
         if err:
@@ -1874,7 +1915,8 @@ def block_buildout():
         lines.append((short, SERIES[i], pts))
         if i == 0:  # the line is drawn on the broad measure
             high = max(pts[-9:], key=lambda p: p[1])
-            verdict = high[1] - v >= BUILDOUT_DROP_PTS
+            drop = high[1] - v
+            verdict = drop >= BUILDOUT_DROP_PTS
             detail = (f"Investment was {v:.2f}% of GDP in {quarter_name(d)}, " + ("its highest in two years."
                       if high[0] == d else f"{high[1] - v:.2f} points below its two-year high of {high[1]:.2f}% "
                       f"in {quarter_name(high[0])}."))
@@ -1899,7 +1941,7 @@ def block_buildout():
         "figures cover the whole economy, so they move slowly.",
         verdict, (detail or unavailable(missing[:1])) + notes,
         f"investment in computers, communications equipment and software is {BUILDOUT_DROP_PTS} points of GDP or more below "
-        "its highest share in the newest quarter and the eight before it")
+        "its highest share in the newest quarter and the eight before it", drop / BUILDOUT_DROP_PTS)
     out += background(
         "This is private investment in computers, communications equipment and software from the national accounts, divided "
         "by GDP. Both are seasonally adjusted yearly rates. The chart's second line is computers and their peripherals "
@@ -2022,7 +2064,7 @@ def block_adoption():
                      back(soon), f"{soon[0][1]:.1f}% on {esc(soon[0][0])}"])
     out += for_llms(table(["Share of US businesses", "Latest", "About three months earlier",
                            "First survey with this question"], rows))
-    crossed, detail = None, ""
+    crossed, detail, fall = None, "", 0
     if old:
         detail = f"The newest survey ended on {day(last_day)}, which is unusually old."
     elif len(use) < ADOPTION_BACK + 3:
@@ -2030,12 +2072,12 @@ def block_adoption():
     else:
         now = st.mean(v for _, v in use[-3:])
         then = st.mean(v for _, v in use[-3 - ADOPTION_BACK:-ADOPTION_BACK])
-        crossed = now <= then
+        crossed, fall = now <= then, (now / then - 1) * 100
         detail = f"The last three surveys averaged {now:.1f}%, against {then:.1f}% about three months earlier."
     out += line(
         "The spending only pays off if businesses keep taking up AI, so this share should keep rising.",
         crossed, detail,
-        f"the last three surveys average no more than the three that ended {ADOPTION_BACK} surveys earlier")
+        f"the last three surveys average no more than the three that ended {ADOPTION_BACK} surveys earlier", any_fall(fall))
     headcount = {a: v for (q, a), v in answers.items() if BTOS_HEADCOUNT.search(q)}
     surveys = sorted(s for s in headcount.get("Decreased", {}) if s in headcount.get("Increased", {}) and s in ends)
     jobs = ""
@@ -2238,7 +2280,7 @@ def describe_episodes(name, limit, first, episodes):
 
 
 def block_spreads():
-    brief, full, above_low, crossed, history, missing, daily = [], [], [], [], [], [], []
+    brief, full, above_low, crossed, history, missing, daily, reached = [], [], [], [], [], [], [], [1]
     series = [("BAMLC0A4CBBB", "BBB corporate, the lowest investment grade", "BBB spreads", BBB_WIDENING_BP),
               ("BAMLH0A0HYM2", "High-yield corporate", "high-yield spreads", HY_WIDENING_BP)]
     for (series_id, name, short, limit), rows, err in per_item(series, lambda it: f"the {it[2][:-1]} series",
@@ -2258,6 +2300,7 @@ def block_spreads():
         month_ago = [v for x, v in rows
                      if x <= (date.fromisoformat(d) - timedelta(days=30)).isoformat()][-1]
         above = latest - low
+        reached.append(above / limit)
         if above >= limit:
             crossed.append(short)
         above_low.append(f"{short} are {above:.0f}bp above their one-year low" if not above_low else
@@ -2276,7 +2319,7 @@ def block_spreads():
         True if crossed else (None if missing else False),
         (f"{reading[0].upper()}{reading[1:]}." if reading else "") + unavailable(missing),
         f"BBB spreads are {BBB_WIDENING_BP}bp or more above their lowest daily value of the last 365 days, or high-yield "
-        f"spreads are {HY_WIDENING_BP}bp or more above theirs")
+        f"spreads are {HY_WIDENING_BP}bp or more above theirs", max(reached))
     listed = thinned(set().union(*(v for _, v in daily)))
     out += background(
         "A spread is the extra yearly yield investors ask for to hold company bonds instead of Treasuries. 100bp is one "
@@ -2473,7 +2516,8 @@ def block_cds_ratings():
         + (f" {and_list(fallen)} {'is' if len(fallen) == 1 else 'are'} rated investment grade but "
            f"{'trades' if len(fallen) == 1 else 'trade'} at BB or worse." if fallen else "")
         + (f" {and_list(missing)} {'has' if len(missing) == 1 else 'have'} no recent trades." if missing else ""),
-        f"the companies with recent trades are, on average, {NOTCH_GAP_LINE} or more notches below their agency ratings")
+        f"the companies with recent trades are, on average, {NOTCH_GAP_LINE} or more notches below their agency ratings",
+        (avg or 0) / NOTCH_GAP_LINE)
     edges = [math.sqrt(x * y) for x, y in zip(NOTCH_MEDIANS, NOTCH_MEDIANS[1:])]
     grid = [[r, f"{mid}bp", (f"up to {edges[0]:.0f}bp" if i == 0 else f"above {edges[-1]:.0f}bp" if i == len(edges)
                             else f"{edges[i - 1]:.0f} to {edges[i]:.0f}bp")]
@@ -2694,7 +2738,7 @@ def block_weak_borrowers():
                   f"{WEAK_EACH_PCT}% or more, and QQQ {moved(qqq)}." if crossed is not None
                   else f"There's no one-month change today for {and_list(lacking)}."),
         f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average, at least four of them fell "
-        f"{WEAK_EACH_PCT}% or more, and QQQ fell less than {QQQ_CALM_PCT}% or rose")
+        f"{WEAK_EACH_PCT}% or more, and QQQ fell less than {QQQ_CALM_PCT}% or rose", -(basket or 0) / WEAK_BASKET_PCT)
     # The same fall measured against the landlords, who own buildings and power but not the chips.
     rented = [moves[t] for t in landlords if moves.get(t) is not None]
     land = st.mean(rented) if len(rented) == len(landlords) else None
@@ -2706,7 +2750,7 @@ def block_weak_borrowers():
         apart, (f"Over the last month the six {moved(basket)} on average and the landlords {moved(land)}."
                 if apart is not None else "Some one-month changes couldn't be worked out today."),
         f"over the last 21 trading days the six fell {WEAK_BASKET_PCT}% or more on average while {names} fell less than "
-        f"{QQQ_CALM_PCT}% on average or rose")
+        f"{QQQ_CALM_PCT}% on average or rose", -(basket or 0) / WEAK_BASKET_PCT)
     listed = thinned(set().union(*prices.values()))
     out += background(
         "These companies' shares stand in for their bonds, whose prices aren't freely available. "
@@ -3198,6 +3242,11 @@ def story_item(s):
     return f"<li>{tags}{headline_link(first)}{reason}{label}{extra}</li>"
 
 
+def linked_alerts(stories):
+    """The flagged stories that have a link, which are the ones that count toward a warning."""
+    return [s for s in stories if s["verdict"] == "alert" and any(h["link"] != "#" for h in s["headlines"])]
+
+
 def feed_block(fid):
     """Stories for one feed: the newest flagged ones, then all of them in a folded list, flagged
     first. Returns (html, crossed, status detail)."""
@@ -3206,7 +3255,7 @@ def feed_block(fid):
     flagged = [s for s in items if s["verdict"] == "alert"]
     # Only stories shown on the page with a link count toward the verdict: `items` is what is
     # shown, so a flagged story the cap left out today doesn't count.
-    linked = [s for s in flagged if any(h["link"] != "#" for h in s["headlines"])]
+    linked = linked_alerts(items)
     rest = [s for s in items if s["verdict"] != "alert"]
     unjudged = [s for s in items if s["verdict"] is None]
     n_headlines = sum(len(s["headlines"]) for s in items)
@@ -3534,7 +3583,7 @@ def block_annuities():
         out += for_page(table(["Quarter", "US annuity sales", "vs a year earlier"], brief[:4]))
         out += for_llms(table(["Quarter", "US annuity sales", "vs a year earlier", "Figures", "LIMRA release"], rows))
     expected = expected_limra_quarter(TODAY)
-    crossed, detail, preliminary = None, "", ""
+    crossed, detail, preliminary, fall = None, "", "", 0
     if len(quarters) < 2:
         detail = "Too few quarters were found."
     elif expected not in best:
@@ -3549,7 +3598,7 @@ def block_annuities():
             detail = (f"LIMRA reports {fmt_change(a['yoy'])} and {fmt_change(b['yoy'])} for the last two quarters, but it "
                       f"changed what it counts as a sale in January {definition}, so the comparison may not be fair.")
         else:
-            crossed = a["yoy"] < 0 and b["yoy"] < 0
+            crossed, fall = a["yoy"] < 0 and b["yoy"] < 0, (a["yoy"] + b["yoy"]) / 2
             detail = (f"Sales were {fmt_change(a['yoy'])} and {fmt_change(b['yoy'])} on a year earlier in the last "
                       "two quarters.")
         if b["status"] == "preliminary":
@@ -3557,7 +3606,8 @@ def block_annuities():
             preliminary = "The latest figures are preliminary" + (
                 f", and final figures have moved such changes by up to {moved_by:.0f} points." if moved_by else ".")
     out += line(rule, crossed, detail,
-                "total US annuity sales were lower than in the same quarter a year earlier in both of the last two quarters")
+                "total US annuity sales were lower than in the same quarter a year earlier in both of the last two quarters",
+                any_fall(fall))
     for p in problems:
         out += f'<p class="error">{esc(p)}</p>'
     try:  # the news shouldn't take the LIMRA figures down with it
@@ -3602,11 +3652,13 @@ def block_news():
         _, title, queries, flag_when, rule, why = FEEDS[fid]
         html_, crossed, detail = feed_block(fid)
         SECTION[0] = (title, slug(title))
-        out += f'<h3 id="{SECTION[0][1]}">{esc(title)}</h3>' + for_llms(
+        intro = for_llms(
             f"<p>{why}</p><p>The model is told to flag {esc(flag_when)}.</p><p>The Google News "
             f"search{'es' * (len(queries) > 1)} behind this section:</p><ul>"
             + "".join(f"<li>{esc(q)}</li>" for q in queries) + "</ul>")
-        out += html_ + line(rule, crossed, detail, "the model flagged at least one story in this section")
+        stories = len(linked_alerts(headlines()[0][fid]["stories"]))
+        out += section(intro + html_ + line(rule, crossed, detail, "the model flagged at least one story in this section",
+                                            stories / 2))  # the model can be wrong, so two stories count as one
     return out + source("Google News", "https://news.google.com/")
 
 
@@ -3649,8 +3701,12 @@ NOT_HERE = (
 CSS = """
 body{font:16px/1.5 system-ui,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px 64px;color:#111;background:#fff}
 h1{font-size:34px;line-height:1.2;margin:0 0 8px}
-h2{font-size:26px;line-height:1.25;margin:48px 0 4px;border-bottom:3px solid #111;padding-bottom:6px}
-h3{font-size:20px;line-height:1.3;margin:34px 0 8px}
+h2{font-size:26px;line-height:1.25;margin:48px -16px 10px;border-bottom:3px solid #111;padding:8px 16px 6px}
+h3{font-size:20px;line-height:1.3;margin:0 0 8px}
+/* A section and its heading. --bad is how red the background is, from 0 to 1 (see redness). The
+   background reaches into the page's margins, so that the text keeps its full width. */
+.part{margin:10px -16px;padding:14px 16px 10px;border-radius:8px}
+.part,h2{background:rgba(230,0,40,calc(var(--bad,0)*.12))}
 h4{font-size:17px;margin:24px 0 4px}
 table{border-collapse:collapse;width:100%;margin:10px 0;font-size:15px;line-height:1.4;font-variant-numeric:tabular-nums}
 td,th{border-bottom:1px solid #b8bcc4;padding:5px 14px 5px 10px;text-align:left;vertical-align:top}
@@ -3670,6 +3726,7 @@ summary{cursor:pointer}
   font-weight:700;line-height:24px;text-align:center}
 [data-state=warning]{border-color:#b00020;background:#fdeaec}
 [data-state=warning]::before{content:"!";background:#b00020}
+.part [data-state=warning]{background:#fff;box-shadow:inset 0 0 0 1px #dfa0aa}  /* stands out on any shade of red */
 [data-state=check]{border-color:#8a5a00;background:#fff4d6}
 [data-state=check]::before{content:"?";background:#8a5a00}
 [data-state=fine]{border-color:#1b6e2e;background:#eaf5ec}
@@ -3753,7 +3810,7 @@ def summary():
     """The table at the top of llms.txt: every warning line with its state and what sets it off."""
     state = {True: "Warning", False: "No warning", None: "Check by hand"}
     rows = [[esc(title), f"<b>{state[crossed]}</b>" if crossed else state[crossed], detail, f"{test[:1].upper()}{test[1:]}."]
-            for title, _, crossed, detail, test in STATUS]
+            for title, _, crossed, detail, test, _ in STATUS]
     return ("<h2>Every signal today</h2><p>A section can have more than one warning line. “Check by hand” means the data "
             "needed for a verdict are missing, too old or incomplete, so it's neither good nor bad news.</p>"
             + table(["Section", "State", "What the figures say", "What counts as a warning"], rows)) if rows else ""
@@ -4059,19 +4116,20 @@ def main():
             f.write(f"{NOW:%Y-%m-%d %H:%M}")
     body = []
     for heading, blocks in SECTIONS:
-        body.append(f"<h2>{esc(heading)}</h2>")
+        parts, first = [], len(STATUS)
         for title, fn in blocks:
             SECTION[0] = (title or heading, slug(title or heading))
-            if title:
-                body.append(f'<h3 id="{SECTION[0][1]}">{esc(title)}</h3>')
-            seen = len(FALLBACKS)
+            part, seen = [], len(FALLBACKS)
             try:
-                body.append(fn())
+                part.append(fn())
             except Exception as e:  # one broken source shouldn't sink the page
                 print(f"ERROR in {title or heading}: {e!r}", file=sys.stderr)
                 warn(f"The section {title or heading} couldn't be built today.")
-                body.append(f'<p class="error">This section couldn\'t be built today ({esc(short_error(e))}).</p>')
-            body.extend(f'<p class="error">{esc(n)}</p>' for n in FALLBACKS[seen:])
+                part.append(f'<p class="error">This section couldn\'t be built today ({esc(short_error(e))}).</p>')
+            part.extend(f'<p class="error">{esc(n)}</p>' for n in FALLBACKS[seen:])
+            parts.append(section("\n".join(part)) if title else "\n".join(part))
+        reds = rednesses(STATUS[first:]).values()  # a main heading is as red as its sections are on average
+        body += [f"<h2{shade(st.mean(reds) if reds else 0)}>{esc(heading)}</h2>", *parts]
     body.append("<h2>What this page doesn't track</h2>")
     body.append(for_page(f"<p>{esc(NOT_HERE)}</p>") + for_llms(about()) + f"{GITHUB_LINK}</body></html>")
     head = [
@@ -4085,7 +4143,7 @@ def main():
         for_page(f'<p class="muted">This page tracks signs that the AI boom is turning into a bust. It was last updated '
                  f'{generated}. The signals come mostly from <a href="{ARES_URL}">Ares</a>, <a href="{GROUNDBREAKER_URL}">Groundbreaker</a> and '
                  f'<a href="{HEMPTON_URL}">John Hempton</a>. The methods, background and full data are in '
-                 f'<a href="{LLMS_URL}">llms.txt</a>.</p>'),
+                 f'<a href="{LLMS_URL}">llms.txt</a>. The redder a section\'s background, the further it is past its warning limit.</p>'),
         for_llms(f"<p>{LLMS_NOTE} It was last updated {generated}.</p>" + INTRODUCTION),
     ]
     if WARNINGS:
