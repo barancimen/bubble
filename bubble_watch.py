@@ -3715,6 +3715,8 @@ h3{font-size:20px;line-height:1.3;margin:0 0 8px}
 h4{font-size:17px;margin:24px 0 4px}
 table{border-collapse:collapse;width:100%;margin:10px 0;font-size:15px;line-height:1.4;font-variant-numeric:tabular-nums}
 td,th{border-bottom:1px solid #b8bcc4;padding:5px 14px 5px 10px;text-align:left;vertical-align:top}
+/* A table with red and green cells stays white on a section's red, or its plain cells would look like falls. */
+.part table:has(td[style]) td{background:#fff}
 th{background:#e4e7ec;border-bottom:2px solid #555;font-weight:700;vertical-align:bottom}
 ul{margin:6px 0;padding-left:20px}
 details{margin:4px 0}
@@ -3755,7 +3757,7 @@ summary{cursor:pointer}
 @media (max-width:600px){.glance ul{columns:1}table{font-size:14px}td,th{padding:5px 6px}
   .multiples>div{flex:1 1 260px;max-width:380px}}
 /* On phones a table that is still too wide scrolls sideways by itself, not the whole page. */
-@media (max-width:500px){table{display:block;overflow-x:auto}td,th{padding:5px 3px}}
+@media (max-width:500px){table{display:block;overflow-x:auto}table:has(td[style]) :is(td,th){padding:5px 3px}}
 a.gh{position:fixed;right:16px;bottom:16px;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
   background:#fff;color:#111}
 a.gh svg{width:24px;height:24px;fill:currentColor}

@@ -80,6 +80,7 @@ The page should be readable at a glance. These are the conventions for its looks
 
 - Text is `#111` or `#333`, and nothing is smaller than 13px on a wide screen. The grid lines of a chart are the only pale thing on the page.
 - `line` gives each box a `data-state` of `warning`, `check` or `fine`, and `glance` does the same for its count and its three lists. `CSS` turns that into a color and an icon beside the words. The icons come from the style sheet, so they stay out of `llms.txt`. `Markdown` looks for `class="line"` exactly, so don't add a second class to the box.
+- A cell passed to `table` can be a pair of its HTML and the attributes of its `<td>`. `move_cell` uses this to color a share price change, on a scale that reaches its darkest shade at `MOVE_FULL_PCT`. Companies in `OTHER_SHARES` are in the share prices table but in no warning.
 - `section` puts each section on its background, and `redness` turns `times` into a shade from 0 to 1. The worst line counts. A numbered heading takes the average of its sections, leaving out those that can only be checked by hand. The strongest shade is still pale, so that text and charts stay readable on it.
 - `table` finds the columns of numbers and the page aligns them on the right.
 - A chart has one axis, from zero, with about five horizontal lines and the latest values written beside the marks in bold. Two measures with different units get two panels, as in the credit default swap charts. Don't give one chart two axes.
