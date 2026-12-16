@@ -1070,6 +1070,40 @@ class Looks(unittest.TestCase):
         self.assertIn('font-weight="700">−30</text>', chart)
 
 
+class HowBad(unittest.TestCase):
+    """How many times its limit each warning says it has reached, which sets the red of its section. A
+    wrong scale would still look like a shade of red, so it is only caught here."""
+
+    def times(self, build, *args, **kwargs):
+        seen, real = [], b.line
+
+        def line(rule, crossed, detail="", test="", times=1):
+            if crossed:
+                seen.append(round(times, 2))
+            return real(rule, crossed, detail, test, times)
+        with mock.patch.object(b, "line", line):
+            build(*args, **kwargs)
+        return seen
+
+    def test_each_signal_is_measured_against_its_own_limit(self):
+        self.assertEqual(self.times(SpotPrices().page, [3.0] * 17 + [2.0] * 13), [1.67])  # a fall of 33%, limit 20%
+        self.assertEqual(self.times(Buildout().page, [40.0] * 20 + [45.0, 50.0, 47.0]), [1.2])  # 0.3 points, limit 0.25
+        self.assertEqual(self.times(HardDrives().page, (35, 37, 39, 41, 40, 38)), [2.0])  # 3 points, limit 1.5
+        self.assertEqual(self.times(Landlords().page, 70.0, 101.0), [1.5, 1.5])  # a fall of 30%, limit 20%
+        self.assertEqual(self.times(HardwareShares().build, anthropic=(97, 74.7), fall=30), [2.0, 1.5])  # 10% below the IPO price
+        self.assertEqual(self.times(lambda: b.receivables_line(*Receivables().series(60e9))), [1.32])  # 60.7 days after 46.0
+
+    def test_on_demand_gpu_prices_have_their_own_limit(self):
+        with mock.patch.object(b, "gpu_weekly", side_effect=lambda slug, billing="ON_DEMAND", months="":
+                               gpu_weeks([3.0] * 17 + [2.4] * 13) if billing == "ON_DEMAND" else []):
+            self.assertEqual(self.times(b.block_gpu_prices), [2.0])  # a fall of 20%, limit 10%
+
+    def test_where_any_fall_is_a_warning_its_size_counts(self):
+        self.assertEqual(self.times(Adoption().page, [18.0, 19.0, 20.0] + [21.0] * 9), [1.0])  # flat
+        self.assertEqual(self.times(Adoption().page, [20.0] * 9 + [18.0] * 3), [2.0])  # 10% lower
+        self.assertEqual(self.times(NvidiaFinancing().page, [1e9] * 7 + [-2e9]), [1.5])  # 5% of $40B of stakes
+
+
 class TwoVersions(unittest.TestCase):
     """Each block writes the page and llms.txt at once, marking what belongs to only one of them."""
 
