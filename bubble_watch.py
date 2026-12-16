@@ -1944,19 +1944,19 @@ AI_USERS_STALE_DAYS = 300  # reports come every three to six months, about three
 AI_USERS_OLD_TOOLS = "2026-06-30"  # last period before Microsoft planned to count more AI tools
 OECD_AI_URL = ("https://sdmx.oecd.org/public/rest/data/OECD.STI.DEP,DSD_ICT_B@DF_BUSINESSES,/..G14_B.PT_ENT._T.S_GE10"
                "?startPeriod=2021&dimensionAtObservation=AllDimensions&format=csvfilewithlabels")
-OECD_MAX_AGE = 3  # years; older figures stay off the page
-AI_COUNTRIES = [("United Arab Emirates", "ARE"), ("Singapore", "SGP"), ("France", "FRA"), ("United Kingdom", "GBR"),
-                ("South Korea", "KOR"), ("Canada", "CAN"), ("United States", "USA"), ("Germany", "DEU"), ("Japan", "JPN"),
-                ("Brazil", "BRA"), ("India", "IND"), ("China", "CHN")]
+AI_COUNTRIES = ["United Arab Emirates", "Singapore", "France", "United Kingdom", "South Korea", "Canada", "United States",
+                "Germany", "Japan", "Brazil", "India", "China"]
 
 
 def period_end(text):
-    """(last day, name) of the half-year or quarter named in text, such as "H1 2025" or "Q22026"; None without one."""
-    m = re.search(r"(H[12]|Q[1-4])[ _]?(20\d\d)", text)
+    """(last day, name) of the half-year or quarter named in text, such as "H1 2025", "Q22026" or "2026Q3"; None
+    without one."""
+    m = re.search(r"(?P<a>H[12]|Q[1-4])[ _]?(?P<b>20\d\d)|(?P<y>20\d\d)[ _]?(?P<p>H[12]|Q[1-4])", text)
     if not m:
         return None
-    month = int(m[1][1]) * (6 if m[1][0] == "H" else 3)
-    return f"{m[2]}-{month:02d}-{30 if month in (6, 9) else 31}", f"{m[1]} {m[2]}"
+    part, year = m["a"] or m["p"], m["b"] or m["y"]
+    month = int(part[1]) * (6 if part[0] == "H" else 3)
+    return f"{year}-{month:02d}-{30 if month in (6, 9) else 31}", f"{part} {year}"
 
 
 def ai_users():
@@ -1999,6 +1999,22 @@ def oecd_ai():
     return {c: (name, dict(sorted(years.items()))) for c, (name, years) in out.items()}
 
 
+def business_range(firms):
+    """Sentences on how many businesses use AI in different countries."""
+    places = {c: v for c, v in firms.items() if c not in ("OECD", "EU27_2020")}
+    if not places:
+        return ""
+    year = max(y for _, years in places.values() for y in years)
+    newest = {c: years[year][0] for c, (_, years) in places.items() if year in years}
+    low, high = min(newest, key=newest.get), max(newest, key=newest.get)
+    out = (f" Among businesses with ten or more staff, the share using AI in {year} ran from {newest[low]:.1f}% in "
+           f"{esc(places[low][0])} to {newest[high]:.1f}% in {esc(places[high][0])}.")
+    korea = places.get("KOR", ("", {}))[1]
+    if korea and "KOR" not in (low, high):
+        out += f" South Korea's was {korea[max(korea)][0]:.1f}% in {max(korea)}."
+    return out
+
+
 def block_ai_countries():
     """How widely people and businesses use AI in other countries. It has no warning line."""
     users, periods = ai_users()
@@ -2014,37 +2030,31 @@ def block_ai_countries():
     series = [tuple(u.items()) for u in users.values()]
     shared = {c for c, u in users.items() if series.count(tuple(u.items())) > 1}  # an average for several countries
     gain = {c: users[c][now] - users[c][ago] for c in ranked if ago in users[c] and c not in shared}
-
-    def business(code):
-        years = firms.get(code, ("", {}))[1]
-        year = max(years, default="0")
-        if problem:
-            return not_available(problem)
-        return f"{years[year][0]:.1f}% in {year}" if int(year) >= TODAY.year - OECD_MAX_AGE else "n/a"
-    rows = [[ranked.index(c) + 1, esc(c), f"{users[c][now]:.1f}%", f"{gain[c]:+.1f} points" if c in gain else "n/a", business(code)]
-            for c, code in sorted(AI_COUNTRIES, key=lambda it: -users.get(it[0], {}).get(now, 0)) if c in ranked]
-    both = [c for c in ranked if before in users[c]]
-    rose = sum(users[c][now] > users[c][before] for c in both)
+    rows = [[ranked.index(c) + 1, esc(c), f"{users[c][now]:.1f}%", f"{gain[c]:+.1f} points" if c in gain else "n/a"]
+            for c in ranked if c in AI_COUNTRIES]
+    own = [c for c in ranked if before in users[c] and c not in shared]
+    rose = sum(users[c][now] > users[c][before] for c in own)
     old = now <= AI_USERS_OLD_TOOLS
     most = max(gain, key=gain.get, default=None)
-    out = for_page('<p class="muted">The share of people aged 15 to 64 who used generative AI, as estimated by Microsoft, and the '
-                   "share of businesses with ten or more staff that use AI.</p>")
-    out += table(["Rank", "Country", f"People using AI, {periods[now]}", "Change in a year", "Businesses using AI"], rows)
+    if not old:
+        warn("Microsoft's newest figures for AI use by country may count more AI tools than before. Check the text in that section.")
+    out = for_page('<p class="muted">The share of people aged 15 to 64 who used generative AI, as estimated by Microsoft.</p>')
+    out += table(["Rank", "Country", f"People using AI, {periods[now]}", "Change in a year"], rows)
     out += no_line(
-        f"From {periods[before]} to {periods[now]} the share of people using AI rose in {rose} of {len(both)} countries and "
-        "territories."
+        f"From {periods[before]} to {periods[now]} the share rose in {rose} of the {len(own)} countries with their own estimate."
         + (f" Over a year it rose the most in {esc(most)}, by {gain[most]:.1f} points." if most else "")
-        + (" China's figure is too low, because some of its popular AI tools aren't counted yet." if old else
+        + (" Microsoft says it doesn't count some popular Chinese AI tools yet, so China's figure is probably too low." if old else
            " Microsoft planned to count more AI tools after Q2 2026, so newer figures may not compare with older ones.")
+        + (business_range(firms) if firms else " The OECD's figures for businesses couldn't be read today.")
         + " There's no set warning level."
         + (f" The newest figures are for {periods[now]}, which is unusually old."
            if (TODAY - date.fromisoformat(now)).days > AI_USERS_STALE_DAYS else ""))
     if (TODAY - date.fromisoformat(now)).days > AI_USERS_STALE_DAYS:
         warn(f"Microsoft's newest figures for AI use by country are for {periods[now]}.")
     years = sorted({y for _, v in firms.values() for y in v})
+    us = firms.get("USA", ("", {}))[1]
     out += background(
-        "AI companies sell to the whole world, so their spending depends on use growing in other countries too. The sign to look "
-        "for is use levelling off in many countries at once.",
+        "The owner of this page suggested comparing countries, because AI is used much more in some than in others.",
         f'The figures for people come from Microsoft\'s <a href="https://github.com/{AI_USERS_REPO}">AI Diffusion reports</a>. '
         "They're estimates from anonymous usage data that Microsoft collects, adjusted for each country's population, internet "
         "access and mix of devices. They aren't a survey, and Microsoft is one of the companies whose spending this page "
@@ -2055,8 +2065,9 @@ def block_ai_countries():
         (f"{len(shared)} countries and territories, marked †, have exactly the same figures as others in the list. They look like "
          "averages for a group of neighbors, not separate estimates." if shared else ""),
         "The figures for businesses are collected by the OECD from national surveys, which ask businesses with ten or more staff "
-        "whether they use AI. The OECD has nothing newer than 2021 for the US. The Census Bureau's survey in the section above is "
-        "more recent, but it asks a different question, so the two can't be compared directly.",
+        "whether they use AI."
+        + (f" The newest one for the US is from {max(us)}." if us else "")
+        + " The Census Bureau's survey in the section above asks a different question, so the two can't be compared directly.",
         "None of these figures say how many people or businesses pay for AI.",
         "<p>Share of people aged 15 to 64 using generative AI, in percent:</p>",
         table(["Rank", "Country or territory"] + list(periods.values()),

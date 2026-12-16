@@ -709,7 +709,8 @@ class Adoption(unittest.TestCase):
 class AiByCountry(unittest.TestCase):
     HEADER = b"Economy,H1 2025 AI Diffusion,H2 2025 AI Diffusion,Q1 2026 AI Diffusion,Q2 2026 AI Diffusion\r\n"
     OECD = ("REF_AREA,Reference area,TIME_PERIOD,OBS_VALUE,OBS_STATUS\nKOR,Korea,2024,32.9,A\nKOR,Korea,2022,28.0,B\n"
-            "USA,United States,2021,5.7,B\nFRA,France,2025,,A\n").encode()
+            "USA,United States,2021,5.7,B\nFRA,France,2026,,A\nFRA,France,2025,18.2,A\nDNK,Denmark,2025,42.0,A\n"
+            "OECD,OECD,2025,50.0,B\n").encode()
 
     def build(self, oecd=OECD, today=date(2026, 12, 16), files=("AI_Diffusion_Q12026.csv", "AI_Diffusion_Q22026_Update.csv", "US")):
         rows = (b"South Korea,25.90%,30.70%,37.10%,40.6%\r\nUnited States,26.30%,28.30%,31.30%,33.0%\r\n"
@@ -733,9 +734,9 @@ class AiByCountry(unittest.TestCase):
     def test_the_page_compares_countries_in_the_newest_file(self):
         page = b.page_version(self.build())
         self.assertTrue(self.asked[1].endswith("/AI_Diffusion_Q22026_Update.csv"))
-        self.assertIn("<td>3</td><td>South Korea</td><td>40.6%</td><td>+14.7 points</td><td>32.9% in 2024</td>", page)
-        self.assertIn("<td>4</td><td>United States</td><td>33.0%</td><td>+6.7 points</td><td>n/a</td>", page)  # 2021 is too old
-        self.assertIn("rose in 104 of 105 countries", page)
+        self.assertIn("<td>3</td><td>South Korea</td><td>40.6%</td><td>+14.7 points</td>", page)
+        self.assertIn("rose in 2 of the 3 countries with their own estimate", page)
+        self.assertIn("in 2025 ran from 18.2% in France to 42.0% in Denmark. South Korea's was 32.9% in 2024.", page)
         self.assertIn("rose the most in South Korea, by 14.7 points", page)  # not Mali, which shares its figures
         self.assertNotIn("Mali", page)
         self.assertEqual(self.warnings, [])
@@ -744,12 +745,22 @@ class AiByCountry(unittest.TestCase):
         text = b.markdown(b.llms_version(self.build()))
         self.assertIn("| Türkiye | 13.4 | 14.6 | 17.4 | 17.0 |", text)
         self.assertIn("| Mali † | 8.7 |", text)
-        self.assertIn("| Korea |  | 28.0 \\* | 32.9 |", text)
+        self.assertIn("| Korea |  | 28.0 \\* | 32.9 |  |", text)
 
     def test_the_oecd_failing_leaves_the_people(self):
         page = b.page_version(self.build(RuntimeError("down")))
         self.assertIn("<td>40.6%</td>", page)
+        self.assertIn("The OECD's figures for businesses couldn't be read today.", page)
         self.assertIn("OECD", self.warnings[0])
+
+    def test_a_report_that_may_count_more_tools_says_so(self):
+        self.HEADER = self.HEADER.replace(b"Q2 2026", b"Q3 2026")
+        page = b.page_version(self.build(files=("AI_Diffusion_Q22026_Update.csv", "AI_Diffusion_2026Q3.csv")))
+        self.assertTrue(self.asked[1].endswith("/AI_Diffusion_2026Q3.csv"))
+        self.assertIn("People using AI, Q3 2026", page)
+        self.assertIn("newer figures may not compare with older ones", page)
+        self.assertNotIn("Chinese", page)
+        self.assertIn("may count more AI tools", self.warnings[0])
 
     def test_old_figures_are_called_old(self):
         self.assertIn("which is unusually old", self.build(today=date(2027, 6, 1)))
@@ -758,6 +769,7 @@ class AiByCountry(unittest.TestCase):
     def test_periods(self):
         self.assertEqual(b.period_end("AI_Diffusion_Q22026_Update.csv"), ("2026-06-30", "Q2 2026"))
         self.assertEqual(b.period_end("H2 2025 AI Diffusion"), ("2025-12-31", "H2 2025"))
+        self.assertEqual(b.period_end("AI_2026Q3.csv"), ("2026-09-30", "Q3 2026"))
         self.assertIsNone(b.period_end("Economy"))
 
 
