@@ -597,8 +597,8 @@ def published_levels():
 # ---------- chart ----------
 
 # The default-chance panel and the share price panel under it, as (top, height), and the whole height.
-PD_PANEL, PRICE_PANEL, H = (26, 190), (258, 110), 394
-PD_COLOR, NEWS_COLOR, PRICE_COLOR, GRID, TEXT = "#1a73e8", "#e0550f", "#444", "#dcdfe4", "#111"
+PLOT_TOP, PLOT_HEIGHT, H = 30, 230, 288
+PD_COLOR, NEWS_COLOR, PRICE_COLOR, GRID, TEXT = "#1a73e8", "#e0550f", "#666", "#dcdfe4", "#111"
 
 
 def nice_pd_max(v):
@@ -611,9 +611,9 @@ def nice_pd_max(v):
 
 
 def price_step(hi):
-    """A round step that puts two to four lines between zero and hi."""
-    k = 10 ** math.floor(math.log10(hi / 4))
-    return next(m * k for m in (1, 2, 2.5, 5, 10) if m * k >= hi / 4)
+    """A round step that puts four to eight marks between zero and hi."""
+    k = 10 ** math.floor(math.log10(hi / 8))
+    return next(m * k for m in (1, 2, 2.5, 5, 10) if m * k >= hi / 8)
 
 
 def _money(v):
@@ -653,58 +653,53 @@ def month_table(data, end):
 
 
 def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
-    """One ticker, drawn w wide, as two panels over the same dates. The upper one has the monthly 5y
-    default probability from DTCC trades, from 0% on the scale top = (max, step) shared by every
-    company so they can be compared, and levels reported in the news (reported = [(date,
-    probability, tooltip)]). The lower one has the stock's daily close, from zero. Each month's dot
-    sits at the middle of its trade dates; months with fewer than MIN_DAYS trading days are faded and
+    """One ticker, drawn w wide, with two scales that both start at zero. The right axis, in blue, is for
+    the monthly 5y default probability from DTCC trades, on the scale top = (max, step) shared by
+    every company so they can be compared, and for levels reported in the news (reported = [(date,
+    probability, tooltip)]). The left axis, in gray, is for the stock's daily close. The horizontal
+    lines belong to the right axis, and the left one has tick marks. Each month's dot sits at the middle of its trade dates; months with fewer than MIN_DAYS trading days are faded and
     not joined up; unresolved months show both readings as a band, and months settled by infer_sides
     are hollow dots."""
-    ml, mr = 46, 60
-    pw, (pt, ph), (st_, sh) = w - ml - mr, PD_PANEL, PRICE_PANEL
+    ml, mr, axis = 46, 96, 36  # the right margin holds the latest values, then the axis
+    pw, pt, ph = w - ml - mr, PLOT_TOP, PLOT_HEIGHT
     span = (end - start).days
     x = lambda d: ml + (d - start).days / span * pw
     have = [s for s in data if s.median is not None]
     closes = [(d, c) for d, c in closes if start <= d <= end and c > 0]
-    h = H if closes else pt + ph + 28  # without share prices there's no lower panel
     top, step = top or nice_pd_max(max([s.hi or s.median for s in have] + [p for _, p, _ in reported] + [0.01]))
     y = lambda p: pt + ph - min(p, top) / top * ph
-    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" '
+    out = [f'<svg viewBox="0 0 {w} {H}" width="100%" role="img" '
            f'aria-label="{esc(ticker)}: chance of default within five years by month from CDS trades and levels reported '
-           f'in the news, with the stock price below" fill="{TEXT}" '
+           f'in the news{", with the stock price" if closes else ""}" fill="{TEXT}" '
            'style="font:13px system-ui,sans-serif;display:block">']
 
-    def level(yy, text, zero):
-        out.append(f'<line x1="{ml}" x2="{w - mr}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="{TEXT if zero else GRID}"/>')
-        out.append(f'<text x="{ml - 6}" y="{yy + 4.5:.1f}" text-anchor="end">{text}</text>')
-
-    def latest(d, yy, text):
-        """The newest value, written out in the right margin."""
-        out.append(f'<text x="{max(x(d) + 10, w - mr + 8):.1f}" y="{yy + 4.5:.1f}" font-weight="700">{text}</text>')
-
-    # the quarters, marked across both panels
+    # the quarters and the two axes
     m = start.replace(day=1)
     while m <= end:
         if m >= start and m.month % 3 == 1:
-            for t, height in (PD_PANEL, PRICE_PANEL) if closes else (PD_PANEL,):
-                out.append(f'<line x1="{x(m):.1f}" x2="{x(m):.1f}" y1="{t}" y2="{t + height}" stroke="{GRID}"/>')
+            out.append(f'<line x1="{x(m):.1f}" x2="{x(m):.1f}" y1="{pt}" y2="{pt + ph}" stroke="{GRID}"/>')
             if w > 600 or m.month % 6 == 1:
-                out.append(f'<text x="{x(m):.1f}" y="{h - 8}" text-anchor="middle">{m:%b} ’{m:%y}</text>')
+                out.append(f'<text x="{x(m):.1f}" y="{H - 8}" text-anchor="middle">{m:%b} ’{m:%y}</text>')
         m = (m + timedelta(days=32)).replace(day=1)
-    out.append(f'<text x="0" y="13" font-weight="700">Chance of default within five years</text>')
+    out.append(f'<text x="{w}" y="13" text-anchor="end" font-weight="700" fill="{PD_COLOR}">Chance of default within five years</text>')
+    step /= 2  # a line at every step and halfway between
     for i in range(round(top / step) + 1):
-        level(y(i * step), f"{i * step * 100:.0f}%", i == 0)
-
+        yy = y(i * step)
+        out.append(f'<line x1="{ml}" x2="{w - axis}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="{TEXT if i == 0 else GRID}"/>')
+        out.append(f'<text x="{w}" y="{yy + 4.5:.1f}" text-anchor="end" fill="{PD_COLOR}">{round(i * step * 100, 1):g}%</text>')
+    newest = []  # (date, height, text, color) of the latest values, written out in the right margin
     if closes:
-        out.append(f'<text x="0" y="{st_ - 13}" font-weight="700">Share price</text>')
+        out.append(f'<text x="0" y="13" font-weight="700" fill="{PRICE_COLOR}">Share price</text>')
         hi = max(c for _, c in closes) * 1.05
-        yp = lambda c: st_ + sh - c / hi * sh
+        yp = lambda c: pt + ph - c / hi * ph
         for i in range(int(hi / price_step(hi)) + 1):
-            level(yp(i * price_step(hi)), _money(i * price_step(hi)), i == 0)
+            yy = yp(i * price_step(hi))
+            out.append(f'<line x1="{ml - 5}" x2="{ml}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="{PRICE_COLOR}"/>')
+            out.append(f'<text x="{ml - 9}" y="{yy + 4.5:.1f}" text-anchor="end" fill="{PRICE_COLOR}">{_money(i * price_step(hi))}</text>')
         pts = " ".join(f"{x(d):.1f},{yp(c):.1f}" for d, c in closes)
-        out.append(f'<polyline points="{pts}" fill="none" stroke="{PRICE_COLOR}" stroke-width="2" stroke-linejoin="round"/>')
+        out.append(f'<polyline points="{pts}" fill="none" stroke="{PRICE_COLOR}" stroke-width="1.5" stroke-linejoin="round"/>')
         d, c = closes[-1]
-        latest(d, yp(c), f"${c:,.0f}" if c >= 100 else f"${c:,.2f}")
+        newest.append((d, yp(c), f"${c:,.0f}" if c >= 100 else f"${c:,.2f}", PRICE_COLOR))
 
     period = lambda s: _period(s, end)
 
@@ -749,7 +744,13 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
             out.append(f'<path d="M{xx:.1f},{yy - 7:.1f}L{xx + 6:.1f},{yy:.1f}L{xx:.1f},{yy + 7:.1f}L{xx - 6:.1f},{yy:.1f}Z" '
                        f'fill="{NEWS_COLOR}" stroke="#fff" stroke-width="1.5"><title>{esc(tip)}</title></path>')
     if have and not have[-1].unresolved:
-        latest(have[-1].mid, y(have[-1].median), f"{have[-1].median * 100:.0f}%")
+        newest.append((have[-1].mid, y(have[-1].median), f"{have[-1].median * 100:.0f}%", PD_COLOR))
+    newest.sort(key=lambda v: v[1])
+    apart = max(0, 16 - (newest[1][1] - newest[0][1])) / 2 if len(newest) == 2 else 0  # so that they don't overlap
+    for (d, yy, text, color), shift in zip(newest, (-apart, apart)):
+        yy = min(yy + shift, pt + ph - 8)  # clear of the zero line
+        out.append(f'<text x="{max(x(d) + 10, w - mr + 8):.1f}" y="{yy + 4.5:.1f}" font-weight="700" fill="{color}" '
+                   f'stroke="#fff" stroke-width="4" paint-order="stroke">{text}</text>')
     if not have and not reported:
         out.append(f'<text x="{ml + pw / 2}" y="{pt + ph / 2}" text-anchor="middle">'
                    'There are no usable trades in this period.</text>')

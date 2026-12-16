@@ -2539,6 +2539,7 @@ def block_cds():
                      f"background:{blue};opacity:.3;width:10px;height:16px;border-radius:5px"))
     keys.append(("Level reported in the news",
                  f"background:{orange};width:10px;height:10px;transform:rotate(45deg);border-radius:1px"))
+    keys.append(("Share price", f"background:{cds_signal.PRICE_COLOR};width:16px;height:2px"))
     out = for_page(legend(keys))
     brief, rows, gaps = [], [], []
     for ticker, name in CDS_NAMES:

@@ -1127,13 +1127,33 @@ class Looks(unittest.TestCase):
         self.assertEqual(b.spread_out([50, 48, 51], 16, 200), [64, 48, 80])
         self.assertEqual(b.spread_out([198, 199], 16, 200), [184, 200])  # pushed up from the bottom edge
 
-    def test_a_credit_default_swap_chart_without_share_prices_has_one_panel(self):
-        draw = lambda closes: b.cds_signal.svg_chart("CRWV", [], closes, date(2026, 1, 1), date(2026, 12, 1))
-        self.assertIn('viewBox="0 0 960 394"', draw([(date(2026, 2, 2), 80.0), (date(2026, 2, 3), 90.0)]))
-        alone = draw([])
-        self.assertIn('viewBox="0 0 960 244"', alone)
-        self.assertNotIn("Share price", alone)
-        self.assertLess(max(float(y) for y in re.findall(r' y2?="([\d.]+)"', alone)), 244)
+    def swap_chart(self, closes, top=(0.8, 0.2), chance=0.2):
+        month = b.cds_signal.Month(date(2026, 11, 1), chance, None, None, 9, False, 9, None, None, None)
+        month = month._replace(mid=date(2026, 11, 28), last=date(2026, 11, 30), lo=chance, hi=chance)
+        return b.cds_signal.svg_chart("CRWV", [month], closes, date(2026, 1, 1), date(2026, 12, 1), top)
+
+    def test_a_credit_default_swap_chart_has_prices_on_the_left_and_chances_on_the_right(self):
+        svg = self.swap_chart([(date(2026, 3, 1), 100.0), (date(2026, 11, 30), 25.0)])
+        ticks = re.findall(r'<text x="([\d.]+)" y="([\d.]+)" text-anchor="end" fill="#\w+">([^<]+)</text>', svg)
+        right = {text: float(y) for x, y, text in ticks if x == "960"}
+        left = {text: float(y) for x, y, text in ticks if float(x) < 46}
+        self.assertEqual(list(right), [f"{n}%" for n in range(0, 81, 10)])
+        self.assertEqual(list(left), ["$0", "$20", "$40", "$60", "$80", "$100"])
+        self.assertEqual(right["0%"], left["$0"])  # both start at zero
+        self.assertGreater(left["$100"], right["80%"])  # the highest price fits under the top
+
+    def test_the_latest_price_and_chance_are_written_apart(self):
+        svg = self.swap_chart([(date(2026, 3, 1), 100.0), (date(2026, 11, 30), 26.0)], chance=0.2)  # nearly the same height
+        ys = {text: float(y) for y, text in re.findall(r'y="([\d.]+)" font-weight="700" [^>]*stroke[^>]*>([^<]+)</text>', svg)}
+        self.assertEqual(set(ys), {"$26.00", "20%"})
+        self.assertGreaterEqual(abs(ys["$26.00"] - ys["20%"]), 15.9)
+
+    def test_a_credit_default_swap_chart_without_share_prices_has_no_price_axis(self):
+        svg = self.swap_chart([])
+        self.assertNotIn("$", svg)
+        self.assertNotIn("Share price", svg)
+        self.assertNotIn("stock price", svg)
+        self.assertIn("80%", svg)
 
     def test_every_bar_fits_its_chart(self):
         chart = b.column_chart(["2026-06-30", "2026-09-30"], [("Spending", b.SERIES[0], [10, 40]), ("Cash", b.SERIES[1], [60, -30])],
