@@ -598,7 +598,8 @@ def _version(html_, keep, drop):
 
 
 def page_version(html_):
-    return _version(html_, PAGE_MARKS, LLMS_MARKS)
+    whole = lambda m: re.sub(r"\d{4}-\d\d-\d\d", r'<span class="date">\g<0></span>', m[0])  # see .date in CSS
+    return re.sub(r"<td>[^<]+</td>", whole, _version(html_, PAGE_MARKS, LLMS_MARKS))
 
 
 def llms_version(html_):
@@ -620,11 +621,15 @@ def slug(title):
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
 
 
+STATES = {True: "warning", None: "check", False: "fine"}  # a warning line's crossed -> its data-state
+
+
 def line(rule, crossed, detail="", test=""):
     """The warning line for one signal: whether it is crossed now (crossed=None means the reader
     has to check it by hand), what the figures say (detail), and why that matters or how far is too
     far (rule). Both are whole sentences. Keep them short and leave the reasoning to background().
-    test is the exact condition for a warning, for the table at the top of llms.txt."""
+    test is the exact condition for a warning, for the table at the top of llms.txt. The data-state
+    attribute gives the box its color and icon (see CSS)."""
     detail = detail.strip()
     if SECTION[0]:
         STATUS.append((*SECTION[0], crossed, detail, test))
@@ -632,7 +637,8 @@ def line(rule, crossed, detail="", test=""):
         status = "This needs checking by hand today."
     else:
         status = '<span class="bad">There\'s a warning today.</span>' if crossed else "There's no warning today."
-    return f'<div class="line"><p>{status}{" " * bool(detail)}{detail}</p><p>{rule}</p></div>'
+    return (f'<div class="line" data-state="{STATES[crossed]}"><p>{status}{" " * bool(detail)}{detail}</p>'
+            f"<p>{rule}</p></div>")
 
 
 def no_line(text):
@@ -668,10 +674,25 @@ def not_available(err=None):
     return f'<span class="error">not available today{f" ({esc(err)})" if err else ""}</span>'
 
 
+NUMBER = re.compile(r"[-+−×]?[$₩¥€]?\d[\d,.]*(%|bp|[BMK]|x| points)?")
+
+
+def number_columns(rows):
+    """The columns, counted from 1, that hold numbers, or words in place of one such as "n/a". Not
+    the first, which names the row."""
+    plain = [[re.sub(r"<[^>]+>", "", str(c)).strip() for c in r] for r in rows]
+    words = lambda c: not re.search(r"\d", c) or c.startswith("not available")
+    return [i + 1 for i, cells in enumerate(zip(*plain)) if i and any(map(NUMBER.fullmatch, cells))
+            and all(NUMBER.fullmatch(c) or words(c) for c in cells)]
+
+
 def table(header, rows):
+    """A table. Its data-n attribute lists the columns of numbers, which the page aligns on the right."""
+    numbers = number_columns(rows)
     head = "".join(f"<th>{h}</th>" for h in header)
     body = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in r) + "</tr>" for r in rows)
-    return f"<table><tr>{head}</tr>{body}</table>"
+    aligned = f' data-n="{" ".join(map(str, numbers))}"' if numbers else ""
+    return f"<table{aligned}><tr>{head}</tr>{body}</table>"
 
 
 def joined(series):
@@ -3594,44 +3615,55 @@ NOT_HERE = (
 )
 
 CSS = """
-body{font:14px/1.45 system-ui,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px;color:#111;background:#fff}
-h1{font-size:28px;line-height:1.2;margin:0 0 8px}
-h2{font-size:22px;line-height:1.25;margin:44px 0 4px;border-bottom:2px solid #bbb;padding-bottom:6px}
-h3{font-size:17px;line-height:1.3;margin:30px 0 8px}
-table{border-collapse:collapse;width:100%;margin:6px 0}
-td,th{border:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}
-th{background:#f3f3f3;font-weight:600}
+body{font:16px/1.5 system-ui,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px 64px;color:#111;background:#fff}
+h1{font-size:34px;line-height:1.2;margin:0 0 8px}
+h2{font-size:26px;line-height:1.25;margin:48px 0 4px;border-bottom:3px solid #111;padding-bottom:6px}
+h3{font-size:20px;line-height:1.3;margin:34px 0 8px}
+h4{font-size:17px;margin:24px 0 4px}
+table{border-collapse:collapse;width:100%;margin:10px 0;font-size:15px;line-height:1.4;font-variant-numeric:tabular-nums}
+td,th{border-bottom:1px solid #b8bcc4;padding:5px 14px 5px 10px;text-align:left;vertical-align:top}
+th{background:#e4e7ec;border-bottom:2px solid #555;font-weight:700;vertical-align:bottom}
 ul{margin:6px 0;padding-left:20px}
 details{margin:4px 0}
-summary{cursor:pointer;color:#333}
-.line{background:#f6f6f6;padding:6px 8px;margin:6px 0}
-.line p{margin:0}
-.line p+p{margin-top:3px;color:#52514e}
+summary{cursor:pointer}
 .bad{color:#b00020;font-weight:700}
-.warnings{border:1px solid #b00020;background:#fff5f5;padding:6px 12px;margin:8px 0}
-.warnings ul{margin:4px 0}
-.glance{border:1px solid #bbb;padding:6px 12px;margin:10px 0}
-.glance p{margin:6px 0 2px}
-.glance ul{margin:0;columns:2;column-gap:24px}
-@media (max-width:600px){.glance ul{columns:1}}
-.muted{color:#666;font-size:12px;margin:4px 0}
-h4{font-size:15px;margin:20px 0 4px}
-.legend{font-size:12px;color:#52514e;margin:6px 0;padding:0;list-style:none}
-.legend li{margin:2px 0}
-.sym{display:inline-block;width:16px;margin-right:6px;text-align:center}
-.multiples{display:flex;flex-wrap:wrap;gap:4px 12px}
-.multiples>div{flex:0 1 300px;min-width:260px}
-.narrow{display:none}
-@media (max-width:600px){.wide{display:none}.narrow{display:block}}
-.multiples h5{margin:8px 0 0;font-size:13px}
-.key{display:inline-block;width:14px;height:8px;vertical-align:middle;border-radius:2px}
 .error{color:#b00020}
-body{padding-bottom:64px}
+.muted{color:#333;font-size:14px;margin:6px 0}
+/* The state of a warning line: a color and an icon beside the words. */
+.line,[data-state]{border-left:6px solid #6b7280;background:#f1f3f5;padding:10px 14px;margin:10px 0}
+.line p{margin:0}
+.line p+p{margin-top:4px;color:#333}
+[data-state]{position:relative;padding-left:48px}
+[data-state]::before{position:absolute;left:12px;top:10px;width:24px;height:24px;border-radius:50%;color:#fff;
+  font-weight:700;line-height:24px;text-align:center}
+[data-state=warning]{border-color:#b00020;background:#fdeaec}
+[data-state=warning]::before{content:"!";background:#b00020}
+[data-state=check]{border-color:#8a5a00;background:#fff4d6}
+[data-state=check]::before{content:"?";background:#8a5a00}
+[data-state=fine]{border-color:#1b6e2e;background:#eaf5ec}
+[data-state=fine]::before{content:"\\2713";background:#1b6e2e}
+.glance{margin:16px 0}
+.glance p{margin:0 0 4px;font-weight:700}
+.glance ul{margin:0;columns:2;column-gap:24px}
+.warnings{border:2px solid #b00020;background:#fff;padding:8px 14px;margin:12px 0}
+.warnings ul{margin:4px 0}
+.legend{font-size:14px;margin:8px 0;padding:0;list-style:none}
+.legend li{margin:3px 0;padding-left:26px;text-indent:-26px}
+.sym{display:inline-block;width:18px;margin-right:8px;text-align:center;text-indent:0}
+.key{display:inline-block;width:16px;height:10px;vertical-align:middle;border-radius:2px}
+.multiples{display:flex;flex-wrap:wrap;gap:8px 20px}
+.multiples>div{flex:0 1 306px;min-width:260px}
+.multiples h5{margin:10px 0 2px;font-size:15px}
+.narrow{display:none;max-width:480px}
+@media (max-width:800px){.wide{display:none}.narrow{display:block}}
+@media (min-width:601px){.date{white-space:nowrap}}
+/* On phones a table that is still too wide scrolls sideways by itself, not the whole page. */
+@media (max-width:600px){.glance ul{columns:1}table{font-size:14px;display:block;overflow-x:auto}td,th{padding:5px 6px}
+  .multiples>div{flex:1 1 260px;max-width:380px}}
 a.gh{position:fixed;right:16px;bottom:16px;display:grid;place-items:center;width:40px;height:40px;border-radius:50%;
-  background:#fff;color:#38444d}
-a.gh:hover{color:#0f1419}
+  background:#fff;color:#111}
 a.gh svg{width:24px;height:24px;fill:currentColor}
-"""
+""" + "".join(f"table[data-n~='{i}'] :is(th,td):nth-child({i}){{text-align:right}}\n" for i in range(2, 10))
 
 # The source code, in the bottom-right corner, as on gestaltschaft.com/feeds. The mark is GitHub's
 # (Octicons mark-github, 16x16).
@@ -3656,12 +3688,12 @@ def glance():
     if not worst:
         return ""
     out = '<div class="glance">'
-    for rank, label in ((2, '<span class="bad">There\'s a warning today</span> in these sections.'),
-                        (1, "These need checking by hand today."),
-                        (0, "There's no warning today in these.")):
+    for rank, crossed, label in ((2, True, '<span class="bad">There\'s a warning today</span> in these sections.'),
+                                 (1, None, "These need checking by hand today."),
+                                 (0, False, "There's no warning today in these.")):
         links = [f'<li><a href="#{esc(anchor)}">{esc(title)}</a></li>' for (title, anchor), r in worst.items() if r == rank]
         if links:
-            out += f"<p>{label}</p><ul>{''.join(links)}</ul>"
+            out += f'<div data-state="{STATES[crossed]}"><p>{label}</p><ul>{"".join(links)}</ul></div>'
     return out + "</div>"
 
 

@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -983,6 +984,32 @@ class Glance(unittest.TestCase):
             self.assertIn("| GPU rental prices | **Warning** | Detail. | It fell. |", b.markdown(b.summary()))
 
 
+class Looks(unittest.TestCase):
+    """What makes the page readable at a glance: the state of each box, aligned numbers and chart labels."""
+
+    def test_a_box_carries_its_state(self):
+        with mock.patch.object(b, "SECTION", [None]):
+            for crossed, state in ((True, "warning"), (None, "check"), (False, "fine")):
+                self.assertIn(f'<div class="line" data-state="{state}">', b.line("Rule.", crossed))
+                self.assertIn(f"[data-state={state}]::before", b.CSS)
+        self.assertNotIn("data-state", b.no_line("No set level."))
+        with mock.patch.object(b, "STATUS", [("Spreads", "spreads", False), ("Capex", "capex", True)]):
+            self.assertLess(b.glance().index('data-state="warning"'), b.glance().index('data-state="fine"'))
+
+    def test_columns_of_numbers_are_found(self):
+        rows = [["1", "46bp", "AAA", "4 below", "$2.78", "+34.3%", "2026-09-30", "n/a"],
+                ["2", '<span class="bad">1,217bp</span>', "B+", "5 below", "₩1,176,000", "too few sellers", "2026-10-02", "n/a"],
+                ["3", '<span class="error">not available today (SEC 503)</span>', "BB", "none", "n/a", "-2%", "n/a", "n/a"]]
+        self.assertEqual(b.number_columns(rows), [2, 5, 6])
+        self.assertEqual(b.number_columns([]), [])
+        self.assertIn('<table data-n="2"><tr><th>', b.table(["A", "B"], [["x", "×7.5"], ["y", "+14.7 points"]]))
+
+    def test_dates_in_tables_stay_on_one_line_on_the_page_only(self):
+        html = b.table(["A", "B"], [["GOOGL", "$802B (2026-09-30)"]])
+        self.assertIn('<td>$802B (<span class="date">2026-09-30</span>)</td>', b.page_version(html))
+        self.assertIn("<td>$802B (2026-09-30)</td>", b.llms_version(html))
+
+
 class TwoVersions(unittest.TestCase):
     """Each block writes the page and llms.txt at once, marking what belongs to only one of them."""
 
@@ -999,7 +1026,7 @@ class TwoVersions(unittest.TestCase):
         with mock.patch.object(b, "SECTION", [None]):
             html = b.line("Any fall is bad.", False, "It rose.", "it fell") + b.background("Why.", b.table(["A"], [["1"]]), "")
         page = b.page_version(html)
-        self.assertEqual(page, '<div class="line"><p>There\'s no warning today. It rose.</p><p>Any fall is bad.</p></div>')
+        self.assertEqual(page, '<div class="line" data-state="fine"><p>There\'s no warning today. It rose.</p><p>Any fall is bad.</p></div>')
         self.assertIn("<p>Any fall is bad.</p></div><h4>Background and data</h4><p>Why.</p><table>", b.llms_version(html))
 
     def test_the_page_shows_the_newest_flagged_stories_and_folds_the_rest(self):
