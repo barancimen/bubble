@@ -77,6 +77,15 @@ When you add to a section, keep the page to a chart or a small table and a line 
 
 `markdown` knows only the elements this script writes. If a block starts using a new element, add it to the `Markdown` class and to its tests.
 
+The page should be readable at a glance. These are the conventions for its looks:
+
+- Text is `#111` or `#333`, and nothing is smaller than 13px on a wide screen. The grid lines of a chart are the only pale thing on the page.
+- `line` gives each box a `data-state` of `warning`, `check` or `fine`, and `glance` does the same for its three lists. `CSS` turns that into a color and an icon beside the words. The icons come from the style sheet, so they stay out of `llms.txt`. `Markdown` looks for `class="line"` exactly, so don't add a second class to the box.
+- `table` finds the columns of numbers and the page aligns them on the right.
+- A chart has one axis, from zero, with about five horizontal lines and the latest values written beside the marks in bold. Two measures with different units get two panels, as in the credit default swap charts. Don't give one chart two axes.
+- `SERIES` holds the chart colors in the order to use them. They were checked as a set for color blindness, for 3:1 contrast on white and against the red of a warning, so check them again if you change one. `cds/cds_signal.py` uses the first two.
+- A wide chart comes with a narrow copy for screens up to 800px, in `<div class="wide">` and `<div class="narrow">`. Look at the page at 1000, 700 and 390px wide after changing a chart, because labels can be cut off or run into each other.
+
 A chart can't be read as text, so each chart keeps the values it draws. `column_chart` and `line_chart` do this themselves, and `block_cds` does it for the CDS charts, by calling `with_values`. That numbers the chart with a `data-chart` attribute and stores its tables in `CHARTS`. Where the HTML has the chart, the Markdown has a line starting "Chart:" with the chart's `aria-label`, followed by those tables. A new kind of chart needs its own `with_values` call, or it is left out of `llms.txt`.
 
 In the Markdown, links within the page become plain text, the copy of a chart sized for phones is dropped, red and bold text are both bold, and a warning line is a quoted block. The news comes last because it's most of the file. If the conversion fails, `llms.txt` says so in one line, because the Worker would otherwise go on serving the last one as if it were new.

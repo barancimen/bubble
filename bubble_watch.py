@@ -718,9 +718,18 @@ def source(text, url):
 # Inline SVG, no scripts (the page's security policy blocks them): hover text comes from <title>
 # elements, and llms.txt has every value.
 
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#4a3aa7"]  # blue, orange, aqua, violet: validated as a set on white
-INK, MUTED, GRID = "#111", "#52514e", "#e6e5e1"
-CHART_FONT = "font:11px system-ui,sans-serif;display:block"
+# Blue, orange, green and indigo. Each has at least 3:1 contrast on white, and any two can be told
+# apart with any kind of color blindness and from the red of a warning.
+SERIES = ["#1a73e8", "#e0550f", "#0b9866", "#31208a"]
+INK, GRID = "#111", "#dcdfe4"
+
+
+CHAR = 7.8  # about how wide a character of the charts' text is, for margins
+
+
+def svg_open(w, h, aria):
+    return (f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="{esc(aria)}" fill="{INK}" '
+            'style="font:13px system-ui,sans-serif;display:block">')
 
 
 CHARTS = {}  # chart number -> the values that chart draws, which the Markdown page shows in its place
@@ -775,88 +784,110 @@ def short_date(d):
     return f"{d:%b} ’{d:%y}"
 
 
-def column_chart(cats, series, fmt, domain=None, w=300, h=200, label_last=True, tip=None, aria=""):
-    """Grouped columns per category on one shared axis, a vertical gridline between quarters and a
-    date under each. series: [(name, color, [value per cat])]. domain=(lo, hi) shares a scale across
-    small multiples. Only the last value of a single series is labeled; the rest are on hover."""
+def column_chart(cats, series, fmt, domain=None, w=300, h=210, tip=None, aria=""):
+    """Grouped columns per quarter on one axis, with the date under each and the value of the latest
+    quarter written out. The rest are on hover. series: [(name, color, [value per cat])].
+    domain=(lo, hi) shares a scale across small multiples."""
     vals = [v for _, _, vs in series for v in vs]
     lo, hi = domain or (min(vals), max(vals))
-    lo, hi = min(0, lo), max(0, hi)  # bars grow from zero, so zero is always on the scale
-    ticks = nice_ticks(lo, hi, n=8)
-    lo, hi = min(lo, ticks[0]), max(hi, ticks[-1])
-    ml, mr, mt, mb = 34, 6, 16, 32
-    pw, ph = w - ml - mr, h - mt - mb
+    lo, hi = min(0, lo), max(0, hi) or 1  # bars grow from zero, so zero is always on the scale
+    mt, mb, ph = 20, 36, h - 56
+    if lo < 0:  # room for a label under the lowest bar
+        lo -= 16 / ph * (hi - lo)
+    ticks = [t for t in nice_ticks(lo, hi, n=5) if lo <= t <= hi]
+    tick = lambda t: fmt(t, tick=float(t).is_integer())
+    ml = 14 + max(len(tick(t)) for t in ticks) * CHAR
+    mr = 24 if len(series) > 1 else 4
+    pw = w - ml - mr
     y = lambda v: mt + (hi - v) / (hi - lo) * ph
     band = pw / len(cats)
-    bw = min(24, band * 0.72 / len(series) - 2)
-    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="{esc(aria)}" style="{CHART_FONT}">']
+    bw = min(24, band * 0.76 / len(series) - 2)
+    out = [svg_open(w, h, aria)]
     for t in ticks:
-        out.append(f'<line x1="{ml}" x2="{w - mr}" y1="{y(t):.1f}" y2="{y(t):.1f}" stroke="{GRID}"/>')
-        out.append(f'<text x="{ml - 5}" y="{y(t) + 4:.1f}" text-anchor="end" fill="{MUTED}">{fmt(t, tick=float(t).is_integer())}</text>')
-    for i in range(len(cats) + 1):  # quarter boundaries
-        gx = ml + band * i
-        out.append(f'<line x1="{gx:.1f}" x2="{gx:.1f}" y1="{mt}" y2="{mt + ph}" stroke="{GRID}"/>')
-    out.append(f'<line x1="{ml}" x2="{w - mr}" y1="{y(0):.1f}" y2="{y(0):.1f}" stroke="{MUTED}"/>')
+        out.append(f'<line x1="{ml:.1f}" x2="{w - mr}" y1="{y(t):.1f}" y2="{y(t):.1f}" stroke="{GRID}"/>')
+        out.append(f'<text x="{ml - 6:.1f}" y="{y(t) + 4.5:.1f}" text-anchor="end">{tick(t)}</text>')
     group = len(series) * bw + (len(series) - 1) * 2
     for i, cat in enumerate(cats):
         x0 = ml + band * i + (band - group) / 2
-        d, cx = date.fromisoformat(cat), ml + band * (i + 0.5)  # month over year, so they fit
-        out.append(f'<text x="{cx:.1f}" y="{h - 18}" text-anchor="middle" fill="{MUTED}">{d:%b}</text>'
-                   f'<text x="{cx:.1f}" y="{h - 5}" text-anchor="middle" fill="{MUTED}">{d:%Y}</text>')
+        d, cx = date.fromisoformat(cat), ml + band * (i + 0.5)
+        out.append(f'<text x="{cx:.1f}" y="{h - 21}" text-anchor="middle">{d:%b}</text>')
+        if i == 0 or cat[:4] != cats[i - 1][:4]:  # the year, where it changes
+            out.append(f'<text x="{cx:.1f}" y="{h - 5}" text-anchor="middle">{d:%Y}</text>')
         for k, (name, color, vs) in enumerate(series):
             v = vs[i]
             x = x0 + k * (bw + 2)
             out.append(f'<path d="{bar_path(x, bw, y(0), y(v))}" fill="{color}"><title>{esc(name)}, quarter ending {esc(cat)}: {(tip or fmt)(v)}</title></path>')
-            if label_last and i == len(cats) - 1 and len(series) == 1:
-                ty = y(v) - 4 if v >= 0 else y(v) + 12
-                out.append(f'<text x="{x + bw / 2:.1f}" y="{ty:.1f}" text-anchor="middle" fill="{INK}">{fmt(v)}</text>')
-    out.append("</svg>")
+            if i == len(cats) - 1:
+                ty = y(v) - 5 if v >= 0 else y(v) + 14
+                # side by side, the first label ends with its bar and the last one starts with its bar
+                lx, anchor = ((x + bw / 2, "middle") if len(series) == 1 else (x + bw, "end") if k == 0 else (x, "start"))
+                out.append(f'<text x="{lx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" font-weight="700">{fmt(v, tick=abs(v) >= 10)}</text>')
+    out.append(f'<line x1="{ml:.1f}" x2="{w - mr}" y1="{y(0):.1f}" y2="{y(0):.1f}" stroke="{INK}"/></svg>')
     return with_values("".join(out), ("", ["Quarter ending"] + [name for name, _, _ in series],
                                       [[cat] + [ascii_minus((tip or fmt)(vs[i])) for _, _, vs in series]
                                        for i, cat in enumerate(cats)]))
 
 
-def line_chart(series, fmt, w=960, h=240, label_every=1, aria="", years=0, when=None, head="Week of", cell=str):
-    """Lines on one axis from zero, with a vertical gridline at each month (labeled every
-    label_every months), an end dot and an end label per line. For long histories, years=N puts
-    the gridlines at every Nth year instead. series: [(name, color, [(ISO date, value)])]. Hover
-    any point for its value; when(date) words the point's date there ("week of ..." by default).
-    In the table of values kept for the Markdown page, head is the heading of the date column and
-    cell(date) the text of each date."""
+def spread_out(ys, gap, bottom):
+    """The positions ys moved apart to at least gap, keeping their order and staying above bottom."""
+    order = sorted(range(len(ys)), key=lambda i: ys[i])
+    out = list(ys)
+    for a, b in zip(order, order[1:]):
+        out[b] = max(out[b], out[a] + gap)
+    limit = bottom
+    for i in reversed(order):
+        out[i] = min(out[i], limit)
+        limit = out[i] - gap
+    return out
+
+
+def line_chart(series, fmt, w=960, h=260, aria="", years=0, when=None, head="Week of", cell=str):
+    """Lines on one axis from zero, each with its name and latest value at its end. Months are marked
+    under the axis and named as often as there's room. For long histories, years=N names every Nth
+    year instead. series: [(name, color, [(ISO date, value)])]. Hover any point for its value;
+    when(date) words the point's date there ("week of ..." by default). In the table of values kept
+    for the Markdown page, head is the heading of the date column and cell(date) the text of each date."""
     when = when or (lambda d: f"week of {d}")
     days = sorted({date.fromisoformat(d) for _, _, pts in series for d, _ in pts})
-    hi = max(v for _, _, pts in series for _, v in pts)
-    ticks = nice_ticks(0, hi, n=8)
-    hi = ticks[-1]
-    longest = max(len(f"{name} {fmt(data[-1][1])}") for name, _, data in series)  # the end labels sit in the right margin
-    ml, mr, mt, mb = 40, max(96, 20 + round(6.4 * longest)), 10, 22
+    hi = max(v for _, _, pts in series for _, v in pts) * 1.04
+    ticks = [t for t in nice_ticks(0, hi, n=6) if t <= hi]
+    ends = [f"{name} {fmt(data[-1][1])}" for name, _, data in series]
+    tick = lambda t: fmt(t, tick=float(t).is_integer())
+    ml = 14 + max(len(tick(t)) for t in ticks) * CHAR
+    mr = 16 + max(map(len, ends)) * CHAR * 1.08  # the end labels sit in the right margin, in bold
+    mt, mb = 10, 28
     pw, ph = w - ml - mr, h - mt - mb
     span = (days[-1] - days[0]).days or 1
     x = lambda d: ml + (d - days[0]).days / span * pw
     y = lambda v: mt + (hi - v) / hi * ph
-    out = [f'<svg viewBox="0 0 {w} {h}" width="100%" role="img" aria-label="{esc(aria)}" style="{CHART_FONT}">']
+    out = [svg_open(w, h, aria)]
     for t in ticks:
-        out.append(f'<line x1="{ml}" x2="{w - mr}" y1="{y(t):.1f}" y2="{y(t):.1f}" stroke="{GRID}"/>')
-        out.append(f'<text x="{ml - 6}" y="{y(t) + 4:.1f}" text-anchor="end" fill="{MUTED}">{fmt(t, tick=float(t).is_integer())}</text>')
-    m, k = (days[0].replace(day=28) + timedelta(days=4)).replace(day=1), 0  # first month start inside
-    while m <= days[-1] and not years:
-        out.append(f'<line x1="{x(m):.1f}" x2="{x(m):.1f}" y1="{mt}" y2="{mt + ph}" stroke="{GRID}"/>')
-        if k % label_every == 0:
-            out.append(f'<text x="{x(m):.1f}" y="{h - 6}" text-anchor="middle" fill="{MUTED}">{esc(short_date(m))}</text>')
-        m, k = (m.replace(day=28) + timedelta(days=4)).replace(day=1), k + 1
-    for yr in range(days[0].year + 1, days[-1].year + 1) if years else ():
-        if yr % years == 0:
-            gx = x(date(yr, 1, 1))
-            out.append(f'<line x1="{gx:.1f}" x2="{gx:.1f}" y1="{mt}" y2="{mt + ph}" stroke="{GRID}"/>')
-            out.append(f'<text x="{gx:.1f}" y="{h - 6}" text-anchor="middle" fill="{MUTED}">{yr}</text>')
+        out.append(f'<line x1="{ml:.1f}" x2="{ml + pw:.1f}" y1="{y(t):.1f}" y2="{y(t):.1f}" stroke="{GRID if t else INK}"/>')
+        out.append(f'<text x="{ml - 6:.1f}" y="{y(t) + 4.5:.1f}" text-anchor="end">{tick(t)}</text>')
+    if years:
+        marks = [(date(yr, 1, 1), str(yr)) for yr in range(days[0].year + 1, days[-1].year + 1) if yr % years == 0]
+        every = 1
+    else:
+        marks, m = [], (days[0].replace(day=28) + timedelta(days=4)).replace(day=1)  # first month start inside
+        while m <= days[-1]:
+            marks.append((m, short_date(m)))
+            m = (m.replace(day=28) + timedelta(days=4)).replace(day=1)
+        every = max(1, math.ceil(CHAR * 9 / (pw / span * 30.4)))
+    for k, (d, text) in enumerate(marks):
+        out.append(f'<line x1="{x(d):.1f}" x2="{x(d):.1f}" y1="{mt + ph}" y2="{mt + ph + 5}" stroke="{INK}"/>')
+        if k % every == 0:
+            out.append(f'<text x="{x(d):.1f}" y="{h - 7}" text-anchor="middle">{esc(text)}</text>')
     for name, color, data in series:
         pts = " ".join(f"{x(date.fromisoformat(d)):.1f},{y(v):.1f}" for d, v in data)
-        out.append(f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="2" '
+        out.append(f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="2.5" '
                    'stroke-linejoin="round" stroke-linecap="round"/>')
-    for name, color, data in series:  # end dot with a surface ring, label in text ink
+    places = spread_out([y(data[-1][1]) for _, _, data in series], 16, mt + ph)
+    for (name, color, data), text, place in zip(series, ends, places):
         ex, ey = x(date.fromisoformat(data[-1][0])), y(data[-1][1])
-        out.append(f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="4" fill="{color}" stroke="#fff" stroke-width="2"/>')
-        out.append(f'<text x="{ex + 9:.1f}" y="{ey + 4:.1f}" fill="{INK}">{esc(name)} {fmt(data[-1][1])}</text>')
+        if abs(place - ey) > 3:  # a label moved off its line is joined to it
+            out.append(f'<path d="M{ex:.1f},{ey:.1f}L{ex + 11:.1f},{place:.1f}" stroke="{color}"/>')
+        out.append(f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="5" fill="{color}" stroke="#fff" stroke-width="2"/>')
+        out.append(f'<text x="{ex + 12:.1f}" y="{place + 4.5:.1f}" font-weight="700">{esc(text)}</text>')
     for name, color, data in series:  # generous invisible hover targets
         for d, v in data:
             out.append(f'<circle cx="{x(date.fromisoformat(d)):.1f}" cy="{y(v):.1f}" r="7" fill="transparent">'
@@ -1062,12 +1093,12 @@ def block_hyperscalers():
         brief.append([ticker, cash, growth])
         rows.append([ticker, esc(r["last"]), cash, growth])
     lo = min(0, *(min(f) for *_, f in panels))
-    hi = max(0, *(max(c) for _, _, c, _ in panels))
+    hi = max(0, *(max(c + f) for _, _, c, f in panels))
     out = for_page(
         legend([("Capital spending", SERIES[0]), ("Free cash flow", SERIES[1])])
         + '<p class="muted">In $ billions, by quarter.</p><div class="multiples">'
         + "".join(
-            f"<div><h5>{t}</h5>" + column_chart(ends, [("Capital spending", SERIES[0], c), ("Free cash flow", SERIES[1], f)],
+            f"<div><h5>{AGENCY_RATINGS[t][0]} ({t})</h5>" + column_chart(ends, [("Capital spending", SERIES[0], c), ("Free cash flow", SERIES[1], f)],
                                                money_b, (lo, hi), tip=money_tip,
                                                aria=f"{t} capital spending and free cash flow, last six quarters") + "</div>"
             for t, ends, c, f in panels) + "</div>"
@@ -1218,9 +1249,9 @@ def block_nvidia():
     ends = list(rev)[-6:]
     gap = not consecutive(ends[-2:])
     change = None if gap else (rev[ends[-1]] / rev[ends[-2]] - 1) * 100
-    out = for_page('<p class="muted">Quarterly revenue in $ billions.</p><div style="max-width:480px">'
+    out = for_page('<p class="muted">Quarterly revenue in $ billions.</p><div style="max-width:440px">'
                    + column_chart(ends, [("Revenue", SERIES[0], [rev[e] / 1e9 for e in ends])], money_b,
-                                  w=480, h=220, tip=money_tip, aria="Nvidia quarterly revenue, last 6 quarters") + "</div>")
+                                  w=380, h=210, tip=money_tip, aria="Nvidia quarterly revenue, last 6 quarters") + "</div>")
     out += line("AI spending ends up as Nvidia's sales, so any fall from one quarter to the next is a bad sign.",
                 None if gap else change < 0,
                 (f"The last two filed quarters, to {day(ends[-2])} and {day(ends[-1])}, aren't consecutive."
@@ -1425,10 +1456,10 @@ def block_backlog():
         for e, c in list(zip(ends, [None] + q))[-HISTORY_QUARTERS:]:
             before = year_earlier(rpo, e)
             history.append([ticker, e, f"{rpo[e] / 1e9:,.1f}", pct(c), pct((rpo[e] / before - 1) * 100 if before else None)])
-    domain = (0, max(max(v) for *_, v in panels))
-    out = for_page('<p class="muted">In $ billions, by quarter.</p><div class="multiples">'
-                   + "".join(f"<div><h5>{t}</h5>" + column_chart(
-                       ends, [("Backlog", SERIES[0], v)], money_b, domain, tip=money_tip,
+    # each on its own scale, because what counts is whether a company's own backlog falls
+    out = for_page('<p class="muted">In $ billions, by quarter. Each chart has its own scale.</p><div class="multiples">'
+                   + "".join(f"<div><h5>{AGENCY_RATINGS[t][0]} ({t})</h5>" + column_chart(
+                       ends, [("Backlog", SERIES[0], v)], money_b, tip=money_tip,
                        aria=f"{t} contract backlog, last six quarters") + "</div>" for t, ends, v in panels) + "</div>")
     out += table(["Company", "Latest quarter", "vs the quarter before", "vs a year earlier"], rows)
     out += line(
@@ -1728,7 +1759,7 @@ def block_gpu_prices():
         '<p class="muted">The median price to rent one GPU on demand, in dollars per hour. Fewer than 10 providers listed '
           "the B300 before August 10, 2026, so its early prices are less reliable.</p>"
         + f'<div class="wide">{line_chart(lines, fmt, aria="Weekly median GPU rental prices")}</div>'
-        + f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria="Weekly median GPU rental prices")}</div>'
+        + f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, aria="Weekly median GPU rental prices")}</div>'
         + table(["$ per hour", "On demand", "13-week change", "Spot", "13-week change", "Reserved for a year"], brief))
     out += for_llms(table(["GPU", "Latest weekly median ($/hour)", "Week", "4-week change", "13-week change",
                            "Worst 13-week change", f"Change since {day(GPU_START)}"], rows))
@@ -1982,7 +2013,7 @@ def block_adoption():
     aria = "Share of US businesses using AI, by survey"
     dates = dict(when=when, head="Survey ending")
     out += (f'<div class="wide">{line_chart(lines, fmt, aria=aria, **dates)}</div>'
-            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria=aria, **dates)}</div>')
+            f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, aria=aria, **dates)}</div>')
     back = lambda pts: f"{pts[-1 - ADOPTION_BACK][1]:.1f}%" if len(pts) > ADOPTION_BACK else "n/a"
     rows = [["Used AI in the last two weeks", f"{latest:.1f}% on {esc(last_day)}", back(use),
              f"{use[0][1]:.1f}% on {esc(use[0][0])}"]]
@@ -2495,16 +2526,16 @@ def block_cds():
     peak = max([s.hi or s.median for series, *_ in data.values() for s in series if s.median is not None]
                + [to_pd(r["bp"] / 1e4) for rows in reported.values() for r in rows if start <= r["date"] <= today] + [0.01])
     top = cds_signal.nice_pd_max(peak)
-    dot = "border:2px solid #2a78d6;width:6px;height:6px;border-radius:50%"
-    keys = [("Monthly estimate from trades, with its 90% range", f"background:#2a78d6;{dot}"),
+    blue, orange = cds_signal.PD_COLOR, cds_signal.NEWS_COLOR
+    dot = f"border:2px solid {blue};width:8px;height:8px;border-radius:50%"
+    keys = [("Monthly estimate from trades, with its 90% range", f"background:{blue};{dot}"),
             ("Less certain estimate, because the data don't show who paid", f"background:#fff;{dot}")]
     if any(s.unresolved for series, *_ in data.values() for s in series if s.median is not None):
         keys.append(("Month with two possible estimates",
-                     "background:#2a78d6;opacity:.25;width:8px;height:14px;border-radius:4px"))
-    keys += [("Level reported in the news",
-              "background:#eb6834;width:9px;height:9px;transform:rotate(45deg);border-radius:1px"),
-             ("Share price, on the left axis", "background:#8f8d87;height:2px")]
-    out = for_page(legend(keys) + '<p class="muted">The right axis is the chance of default within five years.</p>')
+                     f"background:{blue};opacity:.3;width:10px;height:16px;border-radius:5px"))
+    keys.append(("Level reported in the news",
+                 f"background:{orange};width:10px;height:10px;transform:rotate(45deg);border-radius:1px"))
+    out = for_page(legend(keys))
     brief, rows, gaps = [], [], []
     for ticker, name in CDS_NAMES:
         try:
@@ -2538,8 +2569,9 @@ def block_cds():
         drawn = [[d.isoformat(), f"{c:,.2f}"] for d, c in closes if start <= d <= today and c > 0]
         if drawn:
             values.append(("Share price at each day's close", ["Date", "Close ($)"], drawn))
-        out += (f"<h4>{esc(name)} ({ticker})</h4>"
-                + with_values(cds_signal.svg_chart(ticker, series, closes, start, today, top, marks), *values) + note)
+        draw = lambda w: cds_signal.svg_chart(ticker, series, closes, start, today, top, marks, w)
+        out += (f'<h4>{esc(name)} ({ticker})</h4><div class="wide">{with_values(draw(960), *values)}</div>'
+                f'<div class="narrow">{draw(380)}</div>{note}')
         have = [s for s in series if s.median is not None]
         latest_news = max(reported[ticker], key=lambda r: r["date"], default=None)
         news_brief = (f'<a href="{esc(latest_news["url"])}">{latest_news["bp"]:,.0f}bp</a> on {short_day(latest_news["date"])}'

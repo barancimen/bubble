@@ -363,7 +363,7 @@ class OneSourceDown(unittest.TestCase):
                 mock.patch.object(b, "oracle_prepayments", return_value={}), mock.patch.object(b, "TODAY", date(2026, 5, 1)):
             page = b.block_hyperscalers()
         self.assertIn("not available today (SEC 503)", page)
-        self.assertIn("<h5>MSFT</h5>", page)
+        self.assertIn("<h5>Microsoft (MSFT)</h5>", page)
         self.assertEqual(page.count("checking by hand today"), 2)
         self.assertNotIn("no warning today", page)
 
@@ -1009,6 +1009,19 @@ class Looks(unittest.TestCase):
         self.assertIn('<td>$802B (<span class="date">2026-09-30</span>)</td>', b.page_version(html))
         self.assertIn("<td>$802B (2026-09-30)</td>", b.llms_version(html))
 
+    def test_labels_at_the_ends_of_lines_never_overlap(self):
+        self.assertEqual(b.spread_out([50, 20, 100], 16, 200), [50, 20, 100])
+        self.assertEqual(b.spread_out([50, 48, 51], 16, 200), [64, 48, 80])
+        self.assertEqual(b.spread_out([198, 199], 16, 200), [184, 200])  # pushed up from the bottom edge
+
+    def test_every_bar_fits_its_chart(self):
+        chart = b.column_chart(["2026-06-30", "2026-09-30"], [("Spending", b.SERIES[0], [10, 40]), ("Cash", b.SERIES[1], [60, -30])],
+                               b.money_b, tip=b.money_tip)
+        ys = [float(y) for path in re.findall(r'<path d="([^"]+)"', chart) for y in re.findall(r"[V,](-?[\d.]+)", path)]
+        self.assertTrue(ys and all(0 <= y <= 210 for y in ys))
+        self.assertIn('font-weight="700">40</text>', chart)  # the latest quarter is labeled
+        self.assertIn('font-weight="700">−30</text>', chart)
+
 
 class TwoVersions(unittest.TestCase):
     """Each block writes the page and llms.txt at once, marking what belongs to only one of them."""
@@ -1277,7 +1290,7 @@ class MarkdownPage(unittest.TestCase):
                 mock.patch.object(b, "reported_levels", return_value=({"CRWV": [old, level]}, None)), \
                 mock.patch.object(b, "yahoo_closes", return_value=[("2026-12-03", 88.123), ("2026-12-04", 90.5)]):
             md = self.md(b.block_cds())
-        self.assertIn("#### CoreWeave (CRWV)\n\nChart: CRWV: 5-year default probability", md)
+        self.assertIn("#### CoreWeave (CRWV)\n\nChart: CRWV: chance of default within five years by month", md)
         self.assertIn("Monthly estimate from trades\n\n"
                       "| Month | Chance of default in five years | 90% interval | Trades | Trading days | Note |\n"
                       "|---|---|---|---|---|---|\n"
