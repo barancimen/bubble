@@ -112,7 +112,7 @@ AGENCY_RATINGS = {"MSFT": ("Microsoft", "AAA"), "GOOGL": ("Alphabet", "AA+"), "A
 AGENCY_AS_OF = date(2026, 11, 19)
 AGENCY_STALE_DAYS = 120
 NOTCH_GAP_LINE = 4  # average notches below the agency ratings; Wall Street's broker-dealers were 4.6 in Feb 2007
-GPU_MODELS = [("nvidia-h100", "H100"), ("nvidia-h200", "H200"), ("nvidia-b200", "B200")]
+GPU_MODELS = [("nvidia-h100", "H100"), ("nvidia-h200", "H200"), ("nvidia-b200", "B200"), ("nvidia-b300", "B300")]
 
 # Headline classification. "deepseek-flash" is DeepSeek's unversioned name, so each run checks
 # which model is behind it and pauses classification if it's no longer V4.1 Flash.
@@ -615,7 +615,7 @@ def source(text, url):
 # Inline SVG, no scripts (the page's security policy blocks them): hover text comes from <title>
 # elements, and every value is also in the table next to the chart.
 
-SERIES = ["#2a78d6", "#eb6834", "#1baf7a"]  # blue, orange, aqua: validated as a set on white
+SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#4a3aa7"]  # blue, orange, aqua, violet: validated as a set on white
 INK, MUTED, GRID = "#111", "#52514e", "#e6e5e1"
 CHART_FONT = "font:11px system-ui,sans-serif;display:block"
 
@@ -1324,7 +1324,7 @@ def gpu_other_ways(slug, name, on_demand):
         reserved = f"${year[-1][1]:.2f}, {year[-1][1] / on_demand[year[-1][0]] * 100:.0f}% of on-demand"
     bad = c13 is not None and c13 <= -GPU_SPOT_DROP_13W_PCT
     return ([name, f"${price:.2f} from {sellers} sellers", share,
-             f'<span class="bad">{pct(c13)}</span>' if bad else pct(c13) if c13 is not None else "too few sellers",
+             f'<span class="bad">{pct(c13)}</span>' if bad else pct(c13) if c13 is not None else "too few sellers in some weeks",
              pct(worst), reserved], c13, worst)
 
 
@@ -1373,7 +1373,8 @@ def block_gpu_prices():
         ])
     out = legend([(esc(n), c) for n, c, _ in lines])
     out += ('<p class="muted">The weekly median advertised price to rent one GPU on demand, in dollars per hour. '
-            'Sold-out listings are left out, and the median shifts as providers come and go.</p>')
+            'Sold-out listings are left out, and the median shifts as providers come and go. Fewer than 10 providers '
+            'listed the B300 before August 10, 2026, so its prices before then are less reliable.</p>')
     fmt = lambda v, tick=False: f"${v:.0f}" if tick else f"${v:.2f}"
     out += (f'<div class="wide">{line_chart(lines, fmt, aria="Weekly median GPU rental prices")}</div>'
             f'<div class="narrow">{line_chart(lines, fmt, w=380, h=260, label_every=3, aria="Weekly median GPU rental prices")}</div>')
@@ -1408,7 +1409,8 @@ def block_gpu_prices():
             True if spot_crossed else (False if compared else None),
             (f"The spot price fell {GPU_SPOT_DROP_13W_PCT}% or more over 13 weeks for {and_list(spot_crossed)}."
              if spot_crossed else "")
-            + (f" There are too few spot sellers to compare {and_list(spot_thin)}." if spot_thin else ""))
+            + (f" The 13-week change isn't shown for {and_list(spot_thin)}, which had fewer than {GPU_SPOT_MIN_SELLERS} "
+               "spot sellers in some of the weeks compared." if spot_thin else ""))
     return out + (
         '<p class="muted">Source: <a href="https://getdeploying.com/dataset/gpu-prices">GetDeploying\'s GPU '
         'rental prices</a>, licensed <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. '

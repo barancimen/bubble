@@ -575,14 +575,14 @@ class SpotPrices(unittest.TestCase):
         page = self.page([3.0] * 17 + [2.0] * 13)
         self.assertEqual(page.count("no warning today"), 1)  # on-demand
         self.assertEqual(page.count("a warning today"), 1)     # spot
-        self.assertIn("The spot price fell 20% or more over 13 weeks for H100, H200 and B200", page)
+        self.assertIn("The spot price fell 20% or more over 13 weeks for H100, H200, B200 and B300", page)
 
     def test_steady_spot_price_does_not(self):
         self.assertEqual(self.page([3.0] * 30).count("no warning today"), 2)
 
     def test_too_few_sellers_is_checked_by_hand(self):
         page = self.page([3.0] * 17 + [2.0] * 13, sellers=2)
-        self.assertIn("too few spot sellers to compare H100, H200 and B200", page)
+        self.assertIn("isn't shown for H100, H200, B200 and B300, which had fewer than 5 spot sellers", page)
         self.assertNotIn("a warning today", page)
 
 
