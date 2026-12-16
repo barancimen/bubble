@@ -24,6 +24,7 @@ The signals come mostly from three sources. The first is Ares's Fall 2026 newsle
 | Commitments not on the balance sheet | SEC EDGAR | `block_commitments` |
 | GPU rental prices, on demand, spot and reserved | GetDeploying CSV files | `block_gpu_prices` |
 | Hard drive makers' margins, from Seagate and Western Digital | SEC EDGAR | `block_hard_drives` |
+| Share prices of Anthropic and of chip, memory and hard drive makers | Yahoo Finance | `block_hardware_shares` |
 | Investment in computers and software as a share of GDP | FRED | `block_buildout` |
 | US businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
 | AI use by country, for people and for businesses | Microsoft's AI Diffusion files on GitHub, and the OECD | `block_ai_countries` |

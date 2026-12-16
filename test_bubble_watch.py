@@ -706,6 +706,53 @@ class Adoption(unittest.TestCase):
                 b.btos()  # nothing saved to fall back on
 
 
+class HardwareShares(unittest.TestCase):
+    def build(self, anthropic=(97, 80, 120), fall=10, down=(), late=()):
+        days = [(date(2026, 12, 14) - timedelta(days=n)).isoformat() for n in range(70)][::-1]
+
+        def closes(ticker):
+            if ticker in down:
+                raise RuntimeError("down")
+            if ticker == "ANT":
+                return list(zip(days[-len(anthropic):], anthropic))
+            ends = [(date.fromisoformat(d) - timedelta(days=30)).isoformat() for d in days] if ticker in late else days
+            return [(d, 100.0 if i < 69 else 100.0 - fall) for i, d in enumerate(ends)]
+        with mock.patch.object(b, "yahoo_closes", closes), mock.patch.object(b, "STATUS", []) as status, \
+                mock.patch.object(b, "SECTION", [("Shares", "shares")]), mock.patch.object(b, "WARNINGS", []), \
+                mock.patch("sys.stderr", io.StringIO()):
+            page = b.page_version(b.block_hardware_shares())
+        return page, [s[2] for s in status]
+
+    def test_a_calm_month(self):
+        page, crossed = self.build()
+        self.assertEqual(crossed, [False, False])
+        self.assertIn("<td>Anthropic (ANT)</td><td>$120.00</td><td>n/a</td><td>n/a</td>", page)
+        self.assertIn("Anthropic closed at $120.00 on Dec 14, 2026, 44.6% above its IPO price of $83.", page)
+        self.assertIn("the 11 hardware makers fell 10.0% on average, and 11 of them fell.", page)
+        self.assertIn("<td>Samsung</td><td>₩90</td>", page)
+        self.assertIn("<td>Kioxia</td><td>¥90</td>", page)
+
+    def test_the_two_warnings(self):
+        page, crossed = self.build(anthropic=(97, 82), fall=21)
+        self.assertEqual(crossed, [True, True])
+        self.assertIn("1.2% below its IPO price", page)
+
+    def test_a_missing_or_old_price_needs_checking(self):
+        page, crossed = self.build(down=("MU",), late=("285A.T",))
+        self.assertEqual(crossed, [False, None])
+        self.assertIn("There's no one-month change today for Micron and Kioxia.", page)
+        self.assertIn("from the close of 2026-11-14", page)
+        self.assertEqual(self.build(down=("ANT",))[1], [None, False])
+
+    def test_asian_closes_count_once_their_markets_shut(self):
+        stamps = [int(datetime(2026, 12, d, tzinfo=timezone.utc).timestamp()) for d in (15, 16)]
+        data = {"chart": {"result": [{"timestamp": stamps, "indicators": {"quote": [{"close": [1.0, 2.0]}]}}]}}
+        with mock.patch.object(b, "fetch_json", return_value=data), mock.patch.object(b, "TODAY", date(2026, 12, 16)):
+            for hour, ticker, n in ((3, "285A.T", 1), (15, "285A.T", 2), (15, "MU", 1), (22, "MU", 2)):
+                with mock.patch.object(b, "NOW", datetime(2026, 12, 16, hour, tzinfo=timezone.utc)):
+                    self.assertEqual(len(b.yahoo_closes(ticker)), n, (hour, ticker))
+
+
 class AiByCountry(unittest.TestCase):
     HEADER = b"Economy,H1 2025 AI Diffusion,H2 2025 AI Diffusion,Q1 2026 AI Diffusion,Q2 2026 AI Diffusion\r\n"
     OECD = ("REF_AREA,Reference area,TIME_PERIOD,OBS_VALUE,OBS_STATUS\nKOR,Korea,2024,32.9,A\nKOR,Korea,2022,28.0,B\n"

@@ -103,6 +103,15 @@ COMMITMENTS = [  # ticker, CIK, concept, what the company's filings say the tagg
 ]
 WEAK_BORROWERS = ["CRWV", "IREN", "HUT", "CIFR", "WULF", "APLD", "ORCL"]
 WEAK_BASKET_PCT, WEAK_EACH_PCT, QQQ_CALM_PCT = 20, 15, 5  # see block_weak_borrowers
+HARDWARE = [  # Yahoo ticker, name: chips, then memory, then hard drives
+    ("NVDA", "Nvidia"), ("AMD", "AMD"), ("AVGO", "Broadcom"), ("TSM", "TSMC"),
+    ("005930.KS", "Samsung"), ("000660.KS", "SK hynix"), ("MU", "Micron"), ("SNDK", "Sandisk"), ("285A.T", "Kioxia"),
+    ("WDC", "Western Digital"), ("STX", "Seagate"),
+]
+HARDWARE_DROP_PCT = 20    # average one-month fall in their shares
+HARDWARE_MAX_LAG = 12     # days a share's latest close may trail the newest one: markets differ in their holidays
+ANTHROPIC_IPO_PRICE = 83  # dollars, from the prospectus
+ANTHROPIC_PROSPECTUS = "https://www.sec.gov/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm"
 LANDLORDS = [("DLR", "Digital Realty"), ("EQIX", "Equinix")]  # own the buildings and power, not the chips
 CDS_NAMES = [("CRWV", "CoreWeave"), ("ORCL", "Oracle"), ("NVDA", "Nvidia")]  # charted, and looked for in the news
 
@@ -460,7 +469,8 @@ def yahoo_closes(ticker, span="1y"):
     out = [(datetime.fromtimestamp(t, timezone.utc).date().isoformat(), c)
            for t, c in zip(r["timestamp"], closes) if c is not None]
     # While the market is open, Yahoo's last bar is today's running price, not a close.
-    if out and out[-1][0] == TODAY.isoformat() and NOW.hour < 21:
+    closed_by = 7 if ticker.endswith((".KS", ".T")) else 21  # UTC; Seoul and Tokyo close at 06:30
+    if out and out[-1][0] == TODAY.isoformat() and NOW.hour < closed_by:
         out = out[:-1]
     return out
 
@@ -1420,6 +1430,68 @@ def block_backlog():
         f"<p>Up to {HISTORY_QUARTERS} quarters for each company:</p>",
         table(["Company", "Quarter ending", "Backlog ($B)", "vs the quarter before", "vs a year earlier"], history))
     return out + source("SEC filings", "https://www.sec.gov/edgar/search/")
+
+
+def block_hardware_shares():
+    """Share prices of Anthropic and of the companies that make chips, memory and hard drives."""
+    names = dict([("ANT", "Anthropic")] + HARDWARE)
+    prices, rows, moves, ends = {}, {}, {}, {}
+    for ticker, series, err in per_item(list(names), lambda t: f"the {names[t]} share price", yahoo_closes):
+        label = esc(names[ticker] + (" (ANT)" if ticker == "ANT" else ""))
+        if err or not series:
+            rows[ticker] = [label, not_available(err), "n/a", "n/a", "n/a"]
+            continue
+        last, r1m, r3m, dd = share_moves(series)
+        prices[ticker], ends[ticker], moves[ticker] = dict(series), series[-1][0], r1m
+        shown = f"₩{last:,.0f}" if ticker.endswith(".KS") else f"¥{last:,.0f}" if ticker.endswith(".T") else f"${last:,.2f}"
+        rows[ticker] = [label, shown, pct(r1m), pct(r3m), pct(dd)]
+    newest = max(ends.values())
+    for ticker, end in ends.items():
+        if days_between(end, newest) > HARDWARE_MAX_LAG:  # from an older saved copy
+            rows[ticker][1] += f' <span class="error">from the close of {esc(end)}</span>'
+            moves[ticker] = None
+    out = table(["Company", "Latest close", "1 month", "3 months", "From 52-week high"], list(rows.values()))
+
+    fresh = "ANT" in ends and days_between(ends["ANT"], newest) <= HARDWARE_MAX_LAG
+    price = prices["ANT"][ends["ANT"]] if fresh else None
+    gap = (price / ANTHROPIC_IPO_PRICE - 1) * 100 if fresh else None
+    out += line(
+        "Cloud companies are counting on Anthropic to pay for the computing power it has ordered. A share price below its IPO "
+        "price would make it harder to raise money.",
+        gap < 0 if fresh else None,
+        f"Anthropic closed at ${price:,.2f} on {day(ends['ANT'])}, {abs(gap):.1f}% {'below' if gap < 0 else 'above'} its IPO "
+        f"price of ${ANTHROPIC_IPO_PRICE}." if fresh else "There's no recent price for Anthropic today.",
+        f"Anthropic's latest close is below its IPO price of ${ANTHROPIC_IPO_PRICE}")
+
+    makers = [t for t, _ in HARDWARE]
+    lacking = [names[t] for t in makers if moves.get(t) is None]
+    average = None if lacking else st.mean(moves[t] for t in makers)
+    fell = sum(moves[t] < 0 for t in makers) if not lacking else 0
+    out += line(
+        f"These companies make the chips, memory and drives that fill data centers. An average fall of {HARDWARE_DROP_PCT}% in "
+        "a month would suggest investors expect fewer orders.",
+        None if lacking else average <= -HARDWARE_DROP_PCT,
+        f"There's no one-month change today for {and_list(lacking)}." if lacking else
+        f"Over the last month the {len(makers)} hardware makers {moved(average)} on average, and {fell} of them fell.",
+        f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days")
+    listed = thinned(set().union(*prices.values()))
+    out += background(
+        f'Anthropic sold shares at ${ANTHROPIC_IPO_PRICE} each in its IPO, according to <a href="{ANTHROPIC_PROSPECTUS}">its '
+        "prospectus</a>, and they began trading on the Nasdaq on November 19, 2026. Its changes are blank until it has traded "
+        "for long enough, and its 52-week high only covers the days since then. As of December 2026, OpenAI's "
+        "shares weren't listed.",
+        "Nvidia, AMD and Broadcom design chips and TSMC makes them. Samsung, SK hynix and Micron make memory chips. Sandisk and "
+        "Kioxia make flash memory. Western Digital and Seagate make hard drives. Toshiba was taken private in 2023 and has no "
+        "listed shares, but Kioxia used to be its memory business.",
+        "These companies sell to more than AI data centers. Samsung also makes phones and appliances, for example, so one "
+        "company's shares can fall for reasons that have nothing to do with AI. That's why the warning uses the average.",
+        "One month is 21 trading days and three months is 63, counted in each share's own market. Changes are in the currency "
+        "the share trades in. The Samsung and SK hynix prices are from Seoul in won, Kioxia's is from Tokyo in yen, and TSMC's is "
+        "for its New York shares. Past prices are adjusted for share splits.",
+        "<p>Daily closes for the last 90 days, and the last close of each week before that:</p>",
+        table(["Date"] + [esc(names[t]) for t in prices],
+              [[d] + [f"{v[d]:,.2f}" if d in v else "" for v in prices.values()] for d in listed]))
+    return out + source("Yahoo Finance", "https://finance.yahoo.com/")
 
 
 def drive_maker(cik, first):
@@ -2520,6 +2592,14 @@ def block_cds():
         "and Yahoo Finance</p>")
 
 
+def share_moves(series):
+    """(latest close, % change over 21 trading days, over 63, % from the highest close) from [(date, close)]. A
+    change is None when the series is too short for it."""
+    closes = [c for _, c in series]
+    back = lambda n: (closes[-1] / closes[-1 - n] - 1) * 100 if len(closes) > n + 1 else None
+    return closes[-1], back(21), back(63), (closes[-1] / max(closes) - 1) * 100
+
+
 def block_weak_borrowers():
     rows, row_of, moves, ends, missing, prices = [], {}, {}, {}, [], {}
     landlords = dict(LANDLORDS)
@@ -2532,12 +2612,8 @@ def block_weak_borrowers():
             rows.append([label, not_available(err), "n/a", "n/a", "n/a"])
             continue
         prices[ticker] = dict(series)
-        closes = [c for _, c in series]
-        last, ends[ticker] = closes[-1], series[-1][0]
-        r1m = (last / closes[-22] - 1) * 100 if len(closes) > 22 else None
-        r3m = (last / closes[-64] - 1) * 100 if len(closes) > 64 else None
-        dd = (last / max(closes) - 1) * 100
-        moves[ticker] = r1m
+        last, r1m, r3m, dd = share_moves(series)
+        ends[ticker], moves[ticker] = series[-1][0], r1m
         rows.append([label, f"{last:,.2f}", pct(r1m), pct(r3m), pct(dd)])
         row_of[ticker] = rows[-1]
     last_day = max(ends.values())
@@ -3496,6 +3572,7 @@ SECTIONS = [
     ("3. Computing power and storage", [
         ("GPU rental prices", block_gpu_prices),
         ("Hard drive makers' margins", block_hard_drives),
+        ("Share prices of Anthropic and hardware makers", block_hardware_shares),
         ("Investment in computers and software", block_buildout),
         ("US businesses using AI", block_adoption),
         ("AI use by country", block_ai_countries),
@@ -3624,6 +3701,8 @@ SETTINGS = [  # what llms.txt lists as the page's thresholds: value, meaning
     (f"{GPU_DROP_13W_PCT}%", "Fall in the on-demand price of a GPU over 13 weeks"),
     (f"{GPU_SPOT_DROP_13W_PCT}%", "Fall in the spot price of a GPU over 13 weeks"),
     (f"{GPU_SPOT_MIN_SELLERS} sellers", "Fewest spot sellers a week needs to be compared"),
+    (f"${ANTHROPIC_IPO_PRICE}", "Anthropic's IPO price, which its shares shouldn't fall below"),
+    (f"{HARDWARE_DROP_PCT}%", "Average one-month fall in the shares of hardware makers"),
     (f"{HDD_MARGIN_DROP_PTS} points", "Fall in a hard drive maker's gross margin from its best of the four quarters before"),
     (f"{BUILDOUT_DROP_PTS} points", "Fall in tech investment as a share of GDP from its two-year high"),
     (f"{ADOPTION_BACK} surveys", "Gap between the two averages of businesses using AI"),
