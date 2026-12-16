@@ -1456,8 +1456,7 @@ def block_hardware_shares():
     price = prices["ANT"][ends["ANT"]] if fresh else None
     gap = (price / ANTHROPIC_IPO_PRICE - 1) * 100 if fresh else None
     out += line(
-        "Cloud companies are counting on Anthropic to pay for the computing power it has ordered. A share price below its IPO "
-        "price would make it harder to raise money.",
+        "Cloud companies are counting on Anthropic to pay for the computing power it has ordered. The limit is its IPO price.",
         gap < 0 if fresh else None,
         f"Anthropic closed at ${price:,.2f} on {day(ends['ANT'])}, {abs(gap):.1f}% {'below' if gap < 0 else 'above'} its IPO "
         f"price of ${ANTHROPIC_IPO_PRICE}." if fresh else "There's no recent price for Anthropic today.",
@@ -1468,21 +1467,25 @@ def block_hardware_shares():
     average = None if lacking else st.mean(moves[t] for t in makers)
     fell = sum(moves[t] < 0 for t in makers) if not lacking else 0
     out += line(
-        f"These companies make the chips, memory and drives that fill data centers. An average fall of {HARDWARE_DROP_PCT}% in "
-        "a month would suggest investors expect fewer orders.",
+        "These companies make the chips, memory and drives that fill data centers. The limit is an average fall of "
+        f"{HARDWARE_DROP_PCT}% in a month.",
         None if lacking else average <= -HARDWARE_DROP_PCT,
         f"There's no one-month change today for {and_list(lacking)}." if lacking else
         f"Over the last month the {len(makers)} hardware makers {moved(average)} on average, and {fell} of them fell.",
         f"the shares of the {len(makers)} hardware makers fell {HARDWARE_DROP_PCT}% or more on average over the last 21 trading days")
+    below = [d for d, c in prices.get("ANT", {}).items() if c < ANTHROPIC_IPO_PRICE]
     listed = thinned(set().union(*prices.values()))
     out += background(
         f'Anthropic sold shares at ${ANTHROPIC_IPO_PRICE} each in its IPO, according to <a href="{ANTHROPIC_PROSPECTUS}">its '
         "prospectus</a>, and they began trading on the Nasdaq on November 19, 2026. Its changes are blank until it has traded "
         "for long enough, and its 52-week high only covers the days since then. As of December 2026, OpenAI's "
-        "shares weren't listed.",
+        "shares weren't listed."
+        + (f" In the last year Anthropic has closed below its IPO price on {len(below)} day{'s' * (len(below) != 1)}, most "
+           f"recently {day(below[-1])}." if below else ""),
         "Nvidia, AMD and Broadcom design chips and TSMC makes them. Samsung, SK hynix and Micron make memory chips. Sandisk and "
-        "Kioxia make flash memory. Western Digital and Seagate make hard drives. Toshiba was taken private in 2023 and has no "
-        "listed shares, but Kioxia used to be its memory business.",
+        "Kioxia make flash memory. Western Digital and Seagate make hard drives. Toshiba "
+        '<a href="https://www.irishtimes.com/business/markets/2023/12/20/toshiba-delists-after-74-years-on-tokyo-stock-market">left '
+        "the stock market</a> in December 2023, but Kioxia used to be its memory business.",
         "These companies sell to more than AI data centers. Samsung also makes phones and appliances, for example, so one "
         "company's shares can fall for reasons that have nothing to do with AI. That's why the warning uses the average.",
         "One month is 21 trading days and three months is 63, counted in each share's own market. Changes are in the currency "

@@ -723,6 +723,10 @@ class HardwareShares(unittest.TestCase):
             page = b.page_version(b.block_hardware_shares())
         return page, [s[2] for s in status]
 
+    def test_past_closes_below_the_ipo_price_are_counted(self):
+        with mock.patch.object(b, "page_version", b.llms_version):
+            self.assertIn("closed below its IPO price on 1 day, most recently Dec 13, 2026.", self.build()[0])
+
     def test_a_calm_month(self):
         page, crossed = self.build()
         self.assertEqual(crossed, [False, False])

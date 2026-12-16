@@ -119,4 +119,6 @@ The page doesn't cover private credit prices, the exit clauses in individual dea
 
 Microsoft said its next AI Diffusion report after Q2 2026 will count more AI tools. When it comes out, check whether the older periods were revised too, and update `AI_USERS_OLD_TOOLS` and the text around it.
 
+Yahoo adjusts past share prices for splits, but `ANTHROPIC_IPO_PRICE` is fixed. If Anthropic splits its shares, divide it by the same ratio.
+
 The cron line still uses a placeholder contact for `SEC_USER_AGENT`.
