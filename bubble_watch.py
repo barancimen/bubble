@@ -3675,6 +3675,7 @@ summary{cursor:pointer}
 [data-state=fine]{border-color:#1b6e2e;background:#eaf5ec}
 [data-state=fine]::before{content:"\\2713";background:#1b6e2e}
 .glance{margin:16px 0}
+.glance summary{margin:0;font-weight:700}
 .glance p{margin:0 0 4px;font-weight:700}
 .glance ul{margin:0;columns:2;column-gap:24px}
 .warnings{border:2px solid #b00020;background:#fff;padding:8px 14px;margin:12px 0}
@@ -3712,22 +3713,40 @@ GITHUB_LINK = (
 )
 
 
+def warning_count(warnings, checks, sections):
+    """The line on the closed menu at the top of the page, e.g. "There are warnings today in 10 of the
+    22 sections that test for them, and 2 more need checking by hand."."""
+    if warnings == 1:
+        text = f"There's a warning today in 1 of the {sections} sections that test for one"
+    elif warnings:
+        text = f"There are warnings today in {warnings} of the {sections} sections that test for them"
+    else:
+        text = f"There are no warnings today in the {sections} sections that test for them"
+    if checks:
+        text += f", {'and' if warnings else 'but'} {checks}{' more' * bool(warnings)} need{'s' * (checks == 1)} checking by hand"
+    return text + "."
+
+
 def glance():
-    """The list at the top of the page: every section with a warning line, under the worst state any
-    of its lines is in, linked to the section. Not a score: it only says where to look first."""
+    """The menu at the top of the page, closed until it's clicked. Its line counts the sections with a
+    warning, out of those that have a warning line. Inside is every such section, under the worst
+    state any of its lines is in, linked to the section."""
     worst = {}  # (title, anchor) -> 0 no warning, 1 check by hand, 2 warning
     for title, anchor, crossed, *_ in STATUS:
         worst[(title, anchor)] = max(worst.get((title, anchor), 0), 2 if crossed else 1 if crossed is None else 0)
     if not worst:
         return ""
-    out = '<div class="glance">'
+    ranks = list(worst.values())
+    state = STATES[{2: True, 1: None, 0: False}[max(ranks)]]
+    out = (f'<details class="glance"><summary data-state="{state}">'
+           f"{warning_count(ranks.count(2), ranks.count(1), len(ranks))}</summary>")
     for rank, crossed, label in ((2, True, '<span class="bad">There\'s a warning today</span> in these sections.'),
                                  (1, None, "These need checking by hand today."),
                                  (0, False, "There's no warning today in these.")):
         links = [f'<li><a href="#{esc(anchor)}">{esc(title)}</a></li>' for (title, anchor), r in worst.items() if r == rank]
         if links:
             out += f'<div data-state="{STATES[crossed]}"><p>{label}</p><ul>{"".join(links)}</ul></div>'
-    return out + "</div>"
+    return out + "</details>"
 
 
 def summary():

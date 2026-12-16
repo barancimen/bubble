@@ -977,6 +977,25 @@ class Glance(unittest.TestCase):
         self.assertIn('checking by hand today.</p><ul><li><a href="#annuities">Annuities</a></li></ul>', page)
         self.assertIn('no warning today in these.</p><ul><li><a href="#spreads">Spreads</a></li></ul>', page)
 
+    def test_the_menu_is_closed_and_counts_sections(self):
+        two_lines = [("Capex", "capex", False), ("Capex", "capex", True), ("Spreads", "spreads", False),
+                     ("Annuities", "annuities", None)]
+        with mock.patch.object(b, "STATUS", two_lines):
+            self.assertIn('<details class="glance"><summary data-state="warning">There\'s a warning today in 1 of the 3 '
+                          "sections that test for one, and 1 more needs checking by hand.</summary>", b.glance())
+        with mock.patch.object(b, "STATUS", two_lines[2:]):
+            self.assertIn('<summary data-state="check">', b.glance())
+        with mock.patch.object(b, "STATUS", []):
+            self.assertEqual(b.glance(), "")
+
+    def test_the_count_reads_well_for_any_number(self):
+        self.assertEqual(b.warning_count(10, 2, 22), "There are warnings today in 10 of the 22 sections that test for "
+                                                     "them, and 2 more need checking by hand.")
+        self.assertEqual(b.warning_count(1, 0, 22), "There's a warning today in 1 of the 22 sections that test for one.")
+        self.assertEqual(b.warning_count(0, 0, 22), "There are no warnings today in the 22 sections that test for them.")
+        self.assertEqual(b.warning_count(0, 1, 22), "There are no warnings today in the 22 sections that test for them, "
+                                                    "but 1 needs checking by hand.")
+
     def test_lines_are_recorded_under_the_section_being_built(self):
         with mock.patch.object(b, "STATUS", []), mock.patch.object(b, "SECTION", [("GPU rental prices", "gpu-rental-prices")]):
             b.line("Rule.", True, " Detail. ", "it fell")
@@ -1253,6 +1272,7 @@ class MarkdownPage(unittest.TestCase):
         with mock.patch.object(b, "STATUS", [("Bond spreads", "bond-spreads", True)]):
             glance = b.glance()
         self.assertEqual(self.md(glance + '<p>Last.</p>' + b.GITHUB_LINK),
+                         "There's a warning today in 1 of the 1 sections that test for one.\n\n"
                          "**There's a warning today** in these sections.\n\n- Bond spreads\n\nLast.\n\n"
                          "[Source code on GitHub](https://github.com/barancimen/bubble)\n")
         self.assertEqual(self.md('<p><a href="#">No link</a> and <a href="https://a.test/b_(c) d">one</a></p>'),

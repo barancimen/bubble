@@ -65,7 +65,7 @@ At the end of a full run, `tidy_caches` deletes the saved responses that no late
 
 `main` builds the page from `SECTIONS`, a list of headings and block functions. Each block returns HTML. If a block raises an exception, its section shows the error and the rest of the page is still built. `per_item` lets a block go on when one company or series fails, and it marks the line as needing a check by hand.
 
-`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition for a warning, and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the list at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
+`line(rule, crossed, detail, test)` draws a warning line. `crossed` is True for a warning, False for none and None for a check by hand. `detail` says what the figures show today, and `rule` says why that matters or how far is too far. Both are short whole sentences. `test` is the exact condition for a warning, and only goes in `llms.txt`. Each call is also recorded in `STATUS`, which `glance` uses for the menu at the top of the page and `summary` for the table at the top of `llms.txt`. `no_line` is for signals without a fixed line.
 
 Thresholds are constants near the top of the file, and the page text is built from them. `SETTINGS` lists them for `llms.txt`, so add a new one there too.
 
@@ -80,7 +80,7 @@ When you add to a section, keep the page to a chart or a small table and a line 
 The page should be readable at a glance. These are the conventions for its looks:
 
 - Text is `#111` or `#333`, and nothing is smaller than 13px on a wide screen. The grid lines of a chart are the only pale thing on the page.
-- `line` gives each box a `data-state` of `warning`, `check` or `fine`, and `glance` does the same for its three lists. `CSS` turns that into a color and an icon beside the words. The icons come from the style sheet, so they stay out of `llms.txt`. `Markdown` looks for `class="line"` exactly, so don't add a second class to the box.
+- `line` gives each box a `data-state` of `warning`, `check` or `fine`, and `glance` does the same for its count and its three lists. `CSS` turns that into a color and an icon beside the words. The icons come from the style sheet, so they stay out of `llms.txt`. `Markdown` looks for `class="line"` exactly, so don't add a second class to the box.
 - `table` finds the columns of numbers and the page aligns them on the right.
 - A chart has one axis, from zero, with about five horizontal lines and the latest values written beside the marks in bold. Two measures with different units get two panels, as in the credit default swap charts. Don't give one chart two axes.
 - `SERIES` holds the chart colors in the order to use them. They were checked as a set for color blindness, for 3:1 contrast on white and against the red of a warning, so check them again if you change one. `cds/cds_signal.py` uses the first two.
