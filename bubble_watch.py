@@ -1936,6 +1936,139 @@ def block_adoption():
                         "https://www.census.gov/hfp/btos/data_downloads")
 
 
+# Microsoft's estimate of the share of people using generative AI, in a new file for each report, and
+# the OECD's figures for businesses. The countries are the ones the page shows; llms.txt has them all.
+AI_USERS_REPO = "microsoft/ai-diffusion-report"
+AI_USERS_LIST = f"https://api.github.com/repos/{AI_USERS_REPO}/contents/data"
+AI_USERS_STALE_DAYS = 300  # reports come every three to six months, about three months after the period ends
+AI_USERS_OLD_TOOLS = "2026-06-30"  # last period before Microsoft planned to count more AI tools
+OECD_AI_URL = ("https://sdmx.oecd.org/public/rest/data/OECD.STI.DEP,DSD_ICT_B@DF_BUSINESSES,/..G14_B.PT_ENT._T.S_GE10"
+               "?startPeriod=2021&dimensionAtObservation=AllDimensions&format=csvfilewithlabels")
+OECD_MAX_AGE = 3  # years; older figures stay off the page
+AI_COUNTRIES = [("United Arab Emirates", "ARE"), ("Singapore", "SGP"), ("France", "FRA"), ("United Kingdom", "GBR"),
+                ("South Korea", "KOR"), ("Canada", "CAN"), ("United States", "USA"), ("Germany", "DEU"), ("Japan", "JPN"),
+                ("Brazil", "BRA"), ("India", "IND"), ("China", "CHN")]
+
+
+def period_end(text):
+    """(last day, name) of the half-year or quarter named in text, such as "H1 2025" or "Q22026"; None without one."""
+    m = re.search(r"(H[12]|Q[1-4])[ _]?(20\d\d)", text)
+    if not m:
+        return None
+    month = int(m[1][1]) * (6 if m[1][0] == "H" else 3)
+    return f"{m[2]}-{month:02d}-{30 if month in (6, 9) else 31}", f"{m[1]} {m[2]}"
+
+
+def ai_users():
+    """({country: {last day of the period: % of people aged 15 to 64}}, {last day: the period's name}), from the
+    newest of Microsoft's files."""
+    files = fetch_json(AI_USERS_LIST, valid=lambda d: isinstance(d, list))
+    names = [f["name"] for f in files if f["name"].endswith(".csv") and period_end(f["name"])]
+    if not names:
+        raise RuntimeError("Microsoft's list of files has no country figures")
+
+    def check(url, body):
+        if not body.lstrip(b"\xef\xbb\xbf").startswith(b"Economy,") or body.count(b"\n") < 100:
+            raise not_data(url, body)
+    body = fetch(f"https://raw.githubusercontent.com/{AI_USERS_REPO}/HEAD/data/"
+                 + urllib.parse.quote(max(names, key=period_end)), check=check)
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = body.decode("mac_roman")  # as the file for Q2 2026 was saved
+    header, *rows = csv.reader(text.splitlines())
+    periods = {i: period_end(h) for i, h in enumerate(header) if period_end(h)}
+    users = {r[0].strip(): {periods[i][0]: float(v.strip(" %")) for i, v in enumerate(r)
+                            if i in periods and re.fullmatch(r"\d+(\.\d+)?%?", v.strip())} for r in rows if r and r[0].strip()}
+    if not periods:
+        raise RuntimeError("the layout of Microsoft's country figures has changed")
+    return users, dict(sorted(periods.values()))
+
+
+def oecd_ai():
+    """{country code: (name, {year: (% of businesses with ten or more staff using AI, whether it's flagged as not
+    comparable)})}."""
+    def check(url, body):
+        if b"OBS_VALUE" not in body.split(b"\n", 1)[0]:
+            raise not_data(url, body)
+    out = {}
+    for r in csv.DictReader(fetch(OECD_AI_URL, check=check).decode("utf-8-sig").splitlines()):
+        if r["OBS_VALUE"]:
+            out.setdefault(r["REF_AREA"], (r["Reference area"], {}))[1][r["TIME_PERIOD"]] = (
+                float(r["OBS_VALUE"]), r["OBS_STATUS"] in ("B", "D"))
+    return {c: (name, dict(sorted(years.items()))) for c, (name, years) in out.items()}
+
+
+def block_ai_countries():
+    """How widely people and businesses use AI in other countries. It has no warning line."""
+    users, periods = ai_users()
+    now, before = list(periods)[-1], list(periods)[-2]
+    ago = next((e for e in periods if e[:4] == str(int(now[:4]) - 1) and e[4:] == now[4:]), None)
+    try:  # the OECD's figures shouldn't take Microsoft's down with them
+        firms, problem = oecd_ai(), None
+    except Exception as e:
+        print(f"ERROR in the OECD's figures for businesses using AI: {e!r}", file=sys.stderr)
+        firms, problem = {}, short_error(e)
+        warn(f"Could not read the OECD's figures for businesses using AI today ({problem}).")
+    ranked = sorted((c for c in users if now in users[c]), key=lambda c: -users[c][now])
+    series = [tuple(u.items()) for u in users.values()]
+    shared = {c for c, u in users.items() if series.count(tuple(u.items())) > 1}  # an average for several countries
+    gain = {c: users[c][now] - users[c][ago] for c in ranked if ago in users[c] and c not in shared}
+
+    def business(code):
+        years = firms.get(code, ("", {}))[1]
+        year = max(years, default="0")
+        if problem:
+            return not_available(problem)
+        return f"{years[year][0]:.1f}% in {year}" if int(year) >= TODAY.year - OECD_MAX_AGE else "n/a"
+    rows = [[ranked.index(c) + 1, esc(c), f"{users[c][now]:.1f}%", f"{gain[c]:+.1f} points" if c in gain else "n/a", business(code)]
+            for c, code in sorted(AI_COUNTRIES, key=lambda it: -users.get(it[0], {}).get(now, 0)) if c in ranked]
+    both = [c for c in ranked if before in users[c]]
+    rose = sum(users[c][now] > users[c][before] for c in both)
+    old = now <= AI_USERS_OLD_TOOLS
+    most = max(gain, key=gain.get, default=None)
+    out = for_page('<p class="muted">The share of people aged 15 to 64 who used generative AI, as estimated by Microsoft, and the '
+                   "share of businesses with ten or more staff that use AI.</p>")
+    out += table(["Rank", "Country", f"People using AI, {periods[now]}", "Change in a year", "Businesses using AI"], rows)
+    out += no_line(
+        f"From {periods[before]} to {periods[now]} the share of people using AI rose in {rose} of {len(both)} countries and "
+        "territories."
+        + (f" Over a year it rose the most in {esc(most)}, by {gain[most]:.1f} points." if most else "")
+        + (" China's figure is too low, because some of its popular AI tools aren't counted yet." if old else
+           " Microsoft planned to count more AI tools after Q2 2026, so newer figures may not compare with older ones.")
+        + " There's no set warning level."
+        + (f" The newest figures are for {periods[now]}, which is unusually old."
+           if (TODAY - date.fromisoformat(now)).days > AI_USERS_STALE_DAYS else ""))
+    if (TODAY - date.fromisoformat(now)).days > AI_USERS_STALE_DAYS:
+        warn(f"Microsoft's newest figures for AI use by country are for {periods[now]}.")
+    years = sorted({y for _, v in firms.values() for y in v})
+    out += background(
+        "AI companies sell to the whole world, so their spending depends on use growing in other countries too. The sign to look "
+        "for is use levelling off in many countries at once.",
+        f'The figures for people come from Microsoft\'s <a href="https://github.com/{AI_USERS_REPO}">AI Diffusion reports</a>. '
+        "They're estimates from anonymous usage data that Microsoft collects, adjusted for each country's population, internet "
+        "access and mix of devices. They aren't a survey, and Microsoft is one of the companies whose spending this page "
+        "follows. The 2025 figures cover half-years and the 2026 ones cover quarters.",
+        "In its report for Q2 2026 Microsoft said many newer AI tools aren't counted yet. It planned to add them in the next "
+        "report, which it expected to raise the figures in nearly all countries and most of all in China. A jump after Q2 2026 "
+        "may only reflect that.",
+        (f"{len(shared)} countries and territories, marked †, have exactly the same figures as others in the list. They look like "
+         "averages for a group of neighbors, not separate estimates." if shared else ""),
+        "The figures for businesses are collected by the OECD from national surveys, which ask businesses with ten or more staff "
+        "whether they use AI. The OECD has nothing newer than 2021 for the US. The Census Bureau's survey in the section above is "
+        "more recent, but it asks a different question, so the two can't be compared directly.",
+        "None of these figures say how many people or businesses pay for AI.",
+        "<p>Share of people aged 15 to 64 using generative AI, in percent:</p>",
+        table(["Rank", "Country or territory"] + list(periods.values()),
+              [[i, esc(c) + (" †" if c in shared else "")] + [users[c].get(e, "") for e in periods] for i, c in enumerate(ranked, 1)]),
+        "<p>Share of businesses with ten or more staff using AI, in percent. * marks a change in the survey "
+        "or a different definition, so compare that figure with others carefully.</p>" if firms else "",
+        table(["Country"] + years, [[esc(name)] + [f"{v[y][0]:.1f}{' *' if v[y][1] else ''}" if y in v else "" for y in years]
+                                    for name, v in sorted(firms.values())]) if firms else "")
+    return out + ('<p class="muted">Sources: <a href="https://github.com/' + AI_USERS_REPO + '">Microsoft AI Diffusion report</a> and '
+                  '<a href="https://data-explorer.oecd.org/">OECD, ICT Access and Usage by Businesses</a></p>')
+
+
 def spread_episodes(rows, limit):
     """(first date scanned, [(start, end, peak excess)]) for runs of consecutive observations at
     least limit bp above the trailing 1-year low. Only dates with a full year of history before
@@ -3353,7 +3486,8 @@ SECTIONS = [
         ("GPU rental prices", block_gpu_prices),
         ("Hard drive makers' margins", block_hard_drives),
         ("Investment in computers and software", block_buildout),
-        ("Businesses using AI", block_adoption),
+        ("US businesses using AI", block_adoption),
+        ("AI use by country", block_ai_countries),
     ]),
     ("4. Insurance", [
         ("Annuity sales", block_annuities),
@@ -3504,7 +3638,8 @@ def sources_table():
              ["US GDP", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=GDP"]]
     rows += [[name, f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"] for sid, name, _ in BUILDOUT]
     rows += [[f"{name} rental prices", f"https://getdeploying.com/dataset/gpu-prices/{s}.csv"] for s, name in GPU_MODELS]
-    rows += [["Businesses using AI", BTOS_URL], ["Credit default swap trades, one file a day", "https://pddata.dtcc.com/ppd/secdashboard"],
+    rows += [["US businesses using AI", BTOS_URL], ["People using AI by country, a list of files", AI_USERS_LIST],
+             ["Businesses using AI by country", OECD_AI_URL], ["Credit default swap trades, one file a day", "https://pddata.dtcc.com/ppd/secdashboard"],
              ["Annuity sales", LIMRA_NEWSROOM]]
     return table(["Figure", "Address"], [[esc(a), esc(u)] for a, u in rows])
 

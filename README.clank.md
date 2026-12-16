@@ -25,7 +25,8 @@ The signals come mostly from three sources. The first is Ares's Fall 2026 newsle
 | GPU rental prices, on demand, spot and reserved | GetDeploying CSV files | `block_gpu_prices` |
 | Hard drive makers' margins, from Seagate and Western Digital | SEC EDGAR | `block_hard_drives` |
 | Investment in computers and software as a share of GDP | FRED | `block_buildout` |
-| Businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
+| US businesses using AI | Census Bureau BTOS spreadsheet | `block_adoption` |
+| AI use by country, for people and for businesses | Microsoft's AI Diffusion files on GitHub, and the OECD | `block_ai_countries` |
 | Annuity sales | LIMRA press releases, read by DeepSeek, and a ninth news feed | `block_annuities` |
 | News, in eight feeds | Google News RSS, judged by DeepSeek | `block_news` |
 
@@ -113,6 +114,8 @@ The owner wants every word on the page in plain, natural English and as short as
 
 ## Known gaps
 
-The page doesn't cover private credit prices, the exit clauses in individual deals, or commitments that only appear in the text of filings. It also lacks what OpenAI and Anthropic earn and spend on computing power. Anthropic filed an S-1 in October 2026 under CIK 2130357, but its financial statements aren't tagged for machines yet. Once it files quarterly reports, `sec_concept` can read them as it does for the other companies. Toshiba, the third hard drive maker, doesn't file with the SEC, so only the news feed covers it.
+The page doesn't cover private credit prices, the exit clauses in individual deals, or commitments that only appear in the text of filings. It also lacks what OpenAI and Anthropic earn and spend on computing power. Anthropic filed an S-1 in October 2026 under CIK 2130357, but its financial statements aren't tagged for machines yet. Once it files quarterly reports, `sec_concept` can read them as it does for the other companies. Toshiba, the third hard drive maker, doesn't file with the SEC, so only the news feed covers it. No regular source says how many people pay for AI in each country.
+
+Microsoft said its next AI Diffusion report after Q2 2026 will count more AI tools. When it comes out, check whether the older periods were revised too, and update `AI_USERS_OLD_TOOLS` and the text around it.
 
 The cron line still uses a placeholder contact for `SEC_USER_AGENT`.

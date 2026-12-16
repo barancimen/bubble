@@ -1,5 +1,6 @@
 """Tests for bubble_watch.py (LIMRA checks, spreads, weak borrowers, Oracle prepayments, stores). Run with: python3 -m unittest test_bubble_watch"""
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -703,6 +704,61 @@ class Adoption(unittest.TestCase):
                 mock.patch.object(b, "_download", return_value=b"<html><title>Access Denied</title></html>"):
             with self.assertRaisesRegex(RuntimeError, "sent a web page instead of data .Access Denied."):
                 b.btos()  # nothing saved to fall back on
+
+
+class AiByCountry(unittest.TestCase):
+    HEADER = b"Economy,H1 2025 AI Diffusion,H2 2025 AI Diffusion,Q1 2026 AI Diffusion,Q2 2026 AI Diffusion\r\n"
+    OECD = ("REF_AREA,Reference area,TIME_PERIOD,OBS_VALUE,OBS_STATUS\nKOR,Korea,2024,32.9,A\nKOR,Korea,2022,28.0,B\n"
+            "USA,United States,2021,5.7,B\nFRA,France,2025,,A\n").encode()
+
+    def build(self, oecd=OECD, today=date(2026, 12, 16), files=("AI_Diffusion_Q12026.csv", "AI_Diffusion_Q22026_Update.csv", "US")):
+        rows = (b"South Korea,25.90%,30.70%,37.10%,40.6%\r\nUnited States,26.30%,28.30%,31.30%,33.0%\r\n"
+                b"T\x9frkiye,13.40%,14.60%,17.40%,17.0%\r\nMali,8.70%,9.30%,10.10%,90.4%\r\nTogo,8.70%,9.30%,10.10%,90.4%\r\n")
+        rows += b"".join(b"Place %d,1%%,1%%,1%%,%d.5%%\r\n" % (n, n % 9 + 1) for n in range(100))
+        self.asked = []
+
+        def fetch(url, *args, check=None, **kw):
+            self.asked.append(url)
+            body = (json.dumps([{"name": f} for f in files]).encode() if url == b.AI_USERS_LIST
+                    else oecd if url == b.OECD_AI_URL else self.HEADER + rows)
+            if isinstance(body, Exception):
+                raise body
+            if check:
+                check(url, body)
+            return body
+        with mock.patch.object(b, "fetch", fetch), mock.patch.object(b, "TODAY", today), \
+                mock.patch.object(b, "WARNINGS", []) as self.warnings, mock.patch("sys.stderr", io.StringIO()):
+            return b.block_ai_countries()
+
+    def test_the_page_compares_countries_in_the_newest_file(self):
+        page = b.page_version(self.build())
+        self.assertTrue(self.asked[1].endswith("/AI_Diffusion_Q22026_Update.csv"))
+        self.assertIn("<td>3</td><td>South Korea</td><td>40.6%</td><td>+14.7 points</td><td>32.9% in 2024</td>", page)
+        self.assertIn("<td>4</td><td>United States</td><td>33.0%</td><td>+6.7 points</td><td>n/a</td>", page)  # 2021 is too old
+        self.assertIn("rose in 104 of 105 countries", page)
+        self.assertIn("rose the most in South Korea, by 14.7 points", page)  # not Mali, which shares its figures
+        self.assertNotIn("Mali", page)
+        self.assertEqual(self.warnings, [])
+
+    def test_llms_txt_lists_every_country(self):
+        text = b.markdown(b.llms_version(self.build()))
+        self.assertIn("| Türkiye | 13.4 | 14.6 | 17.4 | 17.0 |", text)
+        self.assertIn("| Mali † | 8.7 |", text)
+        self.assertIn("| Korea |  | 28.0 \\* | 32.9 |", text)
+
+    def test_the_oecd_failing_leaves_the_people(self):
+        page = b.page_version(self.build(RuntimeError("down")))
+        self.assertIn("<td>40.6%</td>", page)
+        self.assertIn("OECD", self.warnings[0])
+
+    def test_old_figures_are_called_old(self):
+        self.assertIn("which is unusually old", self.build(today=date(2027, 6, 1)))
+        self.assertEqual(len(self.warnings), 1)
+
+    def test_periods(self):
+        self.assertEqual(b.period_end("AI_Diffusion_Q22026_Update.csv"), ("2026-06-30", "Q2 2026"))
+        self.assertEqual(b.period_end("H2 2025 AI Diffusion"), ("2025-12-31", "H2 2025"))
+        self.assertIsNone(b.period_end("Economy"))
 
 
 class HardDrives(unittest.TestCase):
