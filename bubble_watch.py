@@ -486,8 +486,8 @@ def fred_series(series_id, scale=100):
     """[(date, value × scale)], oldest first. The spread series are in percent, so the default
     scale turns them into basis points; scale=1 keeps a series in its own units."""
     # This reads the series' table page. FRED's bot filter refuses a script's request for
-    # graph/fredgraph.csv (HTTP 403 after a 10-second wait) unless its servers still hold a copy
-    # that a browser asked for in the last few minutes, and it doesn't filter the table pages.
+    # graph/fredgraph.csv (HTTP 403 after a 10-second wait) unless its servers already hold a
+    # copy of the file, which they keep for about ten minutes. It doesn't filter the table pages.
     # FRED stalls on browser-like user agents but answers Python's default one.
     body = fetch(fred_url(series_id), ua=None, check=lambda url, body: fred_rows(series_id, body))
     return [(d, round(v * scale, 6)) for d, v in fred_rows(series_id, body)]  # without float dust
