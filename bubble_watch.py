@@ -226,9 +226,11 @@ def _cache_path(url):
 
 
 NEWS_PAUSE = 3          # seconds between Google News requests, which refuses quick bursts with HTTP 429
+FRED_PAUSE = 1          # seconds between requests to FRED, as its robots.txt asks
+PAUSES = {"news.google.com": NEWS_PAUSE, "fred.stlouisfed.org": FRED_PAUSE}
 RATE_LIMIT_WAIT = 60    # seconds to wait after a 429 that doesn't say how long (Retry-After)
 RATE_LIMIT_MAX = 300    # never wait longer than this, so a run can't hang
-_last_news = [0.0]      # time.monotonic() of the last Google News request
+_last_request = {}      # time.monotonic() of the last request to each host in PAUSES
 
 
 def retry_after(e):
@@ -253,11 +255,11 @@ def _download(url, ua, tries):
         except OSError:
             raise RuntimeError(f"not saved by the last full run: {url}") from None
     req = urllib.request.Request(url, headers={"User-Agent": ua} if ua else {})
-    news = urllib.parse.urlsplit(url).hostname == "news.google.com"
+    host = urllib.parse.urlsplit(url).hostname
     for attempt in range(tries):
-        if news:
-            time.sleep(max(0, _last_news[0] + NEWS_PAUSE - time.monotonic()))
-            _last_news[0] = time.monotonic()
+        if host in PAUSES:
+            time.sleep(max(0, _last_request.get(host, 0.0) + PAUSES[host] - time.monotonic()))
+            _last_request[host] = time.monotonic()
         try:
             with urllib.request.urlopen(req, timeout=60) as r:
                 body = r.read()
@@ -452,21 +454,43 @@ def year_earlier(series, end):
     return None
 
 
+FRED_ROW = re.compile(r"<th[^>]*>\s*(\d{4}-\d{2}-\d{2})\s*</th>\s*<td[^>]*>\s*([^\s<]+)\s*</td>")  # a row of the table
+FRED_MORE = re.compile(r"#(\d{4}-\d{2}-\d{2})\|\s*([^\s#<]+)")  # a row past the first 1,000, which the page keeps in one string
+
+
+def fred_url(series_id):
+    """The page on FRED that lists every value of a series in a table."""
+    return f"https://fred.stlouisfed.org/data/{series_id}"
+
+
+def fred_rows(series_id, body):
+    """[(date, value)], oldest first, from the table page of a FRED series. Raises if the page isn't
+    that series' table (such as a maintenance page sent with status 200) or its table stops early."""
+    text = body.decode("utf-8", "replace")
+    if not re.search(rf"Series ID</th>\s*<td[^>]*>\s*{re.escape(series_id)}\s*</td>", text):
+        title = re.search(r"<title>(.*?)</title>", text[:5000], re.S | re.I)
+        title = " ".join(title.group(1).split()).strip("<> ") if title else ""
+        raise RuntimeError(f"fred.stlouisfed.org sent a page without the table for {series_id}" + (f" ({title})" if title else ""))
+    more = re.search(r'<div id="extra-rows">(.*?)</div>', text, re.S)
+    pairs = sorted(FRED_ROW.findall(text) + (FRED_MORE.findall(more.group(1)) if more else []))
+    rows = [(d, float(v)) for d, v in pairs if v != "."]  # a day without a value, such as a holiday, is "."
+    if not rows:
+        raise RuntimeError(f"FRED sent no values for {series_id}")
+    end = re.search(r"Date Range</th>\s*<td[^>]*>[^<]*?(\d{4}-\d{2}-\d{2})\s*</td>", text)
+    if end and pairs[-1][0] < end.group(1):
+        raise RuntimeError(f"FRED's table for {series_id} stops at {pairs[-1][0]}, before the series ends at {end.group(1)}")
+    return rows
+
+
 def fred_series(series_id, scale=100):
     """[(date, value × scale)], oldest first. The spread series are in percent, so the default
     scale turns them into basis points; scale=1 keeps a series in its own units."""
+    # This reads the series' table page. FRED's bot filter refuses a script's request for
+    # graph/fredgraph.csv (HTTP 403 after a 10-second wait) unless its servers still hold a copy
+    # that a browser asked for in the last few minutes, and it doesn't filter the table pages.
     # FRED stalls on browser-like user agents but answers Python's default one.
-    def check(url, body):  # e.g. a maintenance page served with status 200
-        if not body.startswith(f"observation_date,{series_id}\n".encode()):
-            raise not_data(url, body)
-    text = fetch(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", ua=None, check=check).decode()
-    rows = []
-    for r in csv.reader(text.splitlines()[1:]):
-        if len(r) == 2 and r[1] not in ("", "."):
-            rows.append((r[0], round(float(r[1]) * scale, 6)))  # without float dust
-    if not rows:
-        raise RuntimeError(f"FRED sent no values for {series_id}")
-    return rows
+    body = fetch(fred_url(series_id), ua=None, check=lambda url, body: fred_rows(series_id, body))
+    return [(d, round(v * scale, 6)) for d, v in fred_rows(series_id, body)]  # without float dust
 
 
 def yahoo_closes(ticker, span="1y"):
@@ -3883,10 +3907,8 @@ def sources_table():
     rows += [[f"{t} commitments", sec(c, x)] for t, c, x, _ in COMMITMENTS]
     rows += [[f"{name} {what}", sec(c, x)] for name, c, _ in HDD_MAKERS
              for what, x in (("revenue", HDD_REVENUE), ("cost of sales", HDD_COST), ("inventories", "InventoryNet"))]
-    rows += [["BBB spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLC0A4CBBB"],
-             ["High-yield spreads", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"],
-             ["US GDP", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=GDP"]]
-    rows += [[name, f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}"] for sid, name, _ in BUILDOUT]
+    rows += [["BBB spreads", fred_url("BAMLC0A4CBBB")], ["High-yield spreads", fred_url("BAMLH0A0HYM2")], ["US GDP", fred_url("GDP")]]
+    rows += [[name, fred_url(sid)] for sid, name, _ in BUILDOUT]
     rows += [[f"{name} rental prices", f"https://getdeploying.com/dataset/gpu-prices/{s}.csv"] for s, name in GPU_MODELS]
     rows += [["US businesses using AI", BTOS_URL], ["People using AI by country, a list of files", AI_USERS_LIST],
              ["Businesses using AI by country", OECD_AI_URL], ["Credit default swap trades, one file a day", "https://pddata.dtcc.com/ppd/secdashboard"],

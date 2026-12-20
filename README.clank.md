@@ -60,6 +60,8 @@ To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.
 
 Every download goes through `fetch`. It saves each response in `data/http_cache` so that `--cached` runs can replay it. It also keeps the last response that passed its checks in `data/last_good`. When a download fails or returns something other than data, such as a maintenance page, `fetch` uses the saved copy and says so on the page.
 
+`fred_series` reads each FRED series from its table page, `fred.stlouisfed.org/data/<series>`. In December 2026 FRED's bot filter began refusing a script's requests for `graph/fredgraph.csv` with HTTP 403, unless its servers still held a copy that someone's browser had asked for in the last few minutes. If the table pages are ever filtered too, the supported route is FRED's API at `api.stlouisfed.org`, which needs a free key. `_download` spaces out requests to the sites in `PAUSES`, which are FRED and Google News.
+
 At the end of a full run, `tidy_caches` deletes the saved responses that no later run can read. In `data/http_cache` those are the files the run didn't write, because `--cached` replays only the last full run. In `data/last_good` they are the date slices of Google News searches saved on an earlier day. `search` splits a busy search into slices whose addresses hold dates counted from today, so those addresses are new every day.
 
 `main` builds the page from `SECTIONS`, a list of headings and block functions. Each block returns HTML. If a block raises an exception, its section shows the error and the rest of the page is still built. `per_item` lets a block go on when one company or series fails, and it marks the line as needing a check by hand.

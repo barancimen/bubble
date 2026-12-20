@@ -29,6 +29,20 @@ def model_line(quarter="2026-Q1", total="107.4", change="1% increase", evidence=
     return f"{prefix}{quarter} | TOTAL ${total} billion | CHANGE {change} | EVIDENCE {evidence}"
 
 
+def fred_page(series_id, rows, more=(), ends=None):
+    """The table page of a FRED series, as fred.stlouisfed.org/data/<series> sends it: rows of
+    (date, value as text) in the table, `more` rows in the string the page keeps past its first
+    1,000, and the date the page says the series ends on (by default its last row's)."""
+    rows, more = [(str(d), v) for d, v in rows], [(str(d), v) for d, v in more]
+    ends = ends or (rows + more)[-1][0]
+    table = "".join(f'<tr>\n<th scope="row" class="pe-5">{d}</th>\n<td class="pe-5">{v}</td>\n</tr>\n' for d, v in rows)
+    return (f'<!DOCTYPE html><title>Table Data - A series | FRED | St. Louis Fed</title>\n<table><tbody>\n'
+            f'<tr><th scope="row">Series ID</th>\n<td>{series_id}</td></tr>\n'
+            f'<tr><th scope="row">Date Range</th>\n<td>{rows[0][0]} to {ends}</td></tr>\n</tbody></table>\n'
+            f'<table id="data-table-observations"><tbody>\n{table}</tbody></table>\n<div id="extra-rows">\n'
+            + "".join(f"#{d}| {v}\n    " for d, v in more) + "</div>\n").encode()
+
+
 class ParseChange(unittest.TestCase):
     def test_directions(self):
         cases = {"1% increase": 1, "2% below": -2, "down 12%": -12, "fell 13% year over year": -13,
@@ -147,22 +161,58 @@ class CdsHeadlines(unittest.TestCase):
         self.assertEqual(levels["CRWV"], [])
 
 
+class FredTable(unittest.TestCase):
+    """fred_rows reads a series from its table page on FRED."""
+
+    def test_reads_the_rows_and_skips_days_without_a_value(self):
+        page = fred_page("BAMLH0A0HYM2", [("2026-12-23", "3.10"), ("2026-12-24", "3.12"), ("2026-12-25", "."), ("2026-12-28", "3.09")])
+        self.assertEqual(b.fred_rows("BAMLH0A0HYM2", page), [("2026-12-23", 3.1), ("2026-12-24", 3.12), ("2026-12-28", 3.09)])
+
+    def test_reads_the_rows_past_the_first_thousand(self):
+        page = fred_page("DGS10", [("2026-12-15", "4.90")], more=[("2026-12-16", "."), ("2026-12-17", "4.99")])
+        self.assertEqual(b.fred_rows("DGS10", page), [("2026-12-15", 4.9), ("2026-12-17", 4.99)])
+
+    def test_scales_the_values(self):
+        page = fred_page("GDP", [("2026-04-01", "32563.030"), ("2026-07-01", "33056.203")])
+        with mock.patch.object(b, "_download", return_value=page), mock.patch.object(b, "CACHED", True):
+            self.assertEqual(b.fred_series("GDP", scale=1), [("2026-04-01", 32563.03), ("2026-07-01", 33056.203)])
+            self.assertEqual(b.fred_series("GDP")[-1], ("2026-07-01", 3305620.3))
+
+    def test_refuses_a_page_that_is_not_the_series(self):
+        other = fred_page("GDPC1", [("2026-07-01", "24000.1")])
+        denied = b"<HTML><HEAD>\n<TITLE>Access Denied</TITLE>\n</HEAD><BODY>\n<H1>Access Denied</H1></BODY></HTML>"
+        for page, words in ((other, "without the table for GDP"), (denied, "Access Denied"), (b"", "without the table for GDP")):
+            with self.assertRaises(RuntimeError) as raised:
+                b.fred_rows("GDP", page)
+            self.assertIn(words, str(raised.exception))
+
+    def test_refuses_a_table_that_stops_before_the_series_ends(self):
+        page = fred_page("BAMLH0A0HYM2", [("2026-12-16", "3.89"), ("2026-12-17", "3.71")], ends="2026-12-18")
+        with self.assertRaises(RuntimeError) as raised:
+            b.fred_rows("BAMLH0A0HYM2", page)
+        self.assertIn("stops at 2026-12-17", str(raised.exception))
+
+    def test_refuses_a_table_with_no_values_or_a_value_that_is_not_a_number(self):
+        with self.assertRaises(RuntimeError):
+            b.fred_rows("GDP", fred_page("GDP", [("2026-07-01", ".")]))
+        with self.assertRaises(ValueError):
+            b.fred_rows("GDP", fred_page("GDP", [("2026-07-01", "n/a")]))
+
+
 class Spreads(unittest.TestCase):
     def test_threshold_is_exact(self):
-        csv_text = "observation_date,BAMLC0A4CBBB\n" + "\n".join(
-            f"{date(2025, 1, 1) + timedelta(days=i)},{'1.15' if i >= 500 else '0.85'}" for i in range(520))
-        with mock.patch.object(b, "_download", return_value=csv_text.encode()):
+        page = fred_page("BAMLC0A4CBBB", [(date(2025, 1, 1) + timedelta(days=i), "1.15" if i >= 500 else "0.85") for i in range(520)])
+        with mock.patch.object(b, "_download", return_value=page):
             rows = b.fred_series("BAMLC0A4CBBB")
         self.assertEqual(rows[-1][1] - min(v for _, v in rows[-366:]), 30)
         first, episodes = b.spread_episodes(rows, 30)
         self.assertEqual(len(episodes), 1)
 
     def test_one_series_down_is_checked_by_hand(self):
-        csv_text = "observation_date,BAMLC0A4CBBB\n" + "\n".join(
-            f"{date(2025, 1, 1) + timedelta(days=i)},0.85" for i in range(520))
+        good = fred_page("BAMLC0A4CBBB", [(date(2025, 1, 1) + timedelta(days=i), "0.85") for i in range(520)])
         def download(url, ua, tries):
             if url.endswith("BAMLC0A4CBBB"):
-                return csv_text.encode()
+                return good
             return b"<!doctype html><title>Site Maintenance | St. Louis Fed</title>"
         with mock.patch.object(b, "_download", side_effect=download):
             page = b.block_spreads()
@@ -414,7 +464,7 @@ class RateLimit(unittest.TestCase):
                 mock.patch.object(b, "CACHED", False), mock.patch.object(b.time, "sleep") as sleep, \
                 mock.patch.object(b.time, "monotonic", return_value=1000.0), \
                 mock.patch.object(b.urllib.request, "urlopen", side_effect=urlopen):
-            b._last_news[0] = 0.0
+            b._last_request.clear()
             for url in urls:
                 b._download(url, None, 3)
         return [c.args[0] for c in sleep.call_args_list if c.args[0]]
@@ -435,6 +485,10 @@ class RateLimit(unittest.TestCase):
         self.assertEqual(self.download([self.NEWS, self.NEWS], [b"one", b"two"]), [b.NEWS_PAUSE])
         self.assertEqual(self.download(["https://example.com/a", "https://example.com/b"], [b"1", b"2"]), [])
 
+    def test_fred_requests_are_spaced_on_their_own_clock(self):
+        urls = [b.fred_url("GDP"), self.NEWS, b.fred_url("BAMLH0A0HYM2")]
+        self.assertEqual(self.download(urls, [b"1", b"2", b"3"]), [b.FRED_PAUSE])
+
 
 class OldSavedResponses(unittest.TestCase):
     """tidy_caches deletes only the saved responses that no later run can read."""
@@ -442,7 +496,7 @@ class OldSavedResponses(unittest.TestCase):
     SLICE = ("https://news.google.com/rss/search?q="
              + urllib.parse.quote("OpenAI (funding OR revenue) after:2026-11-28 before:2026-12-03") + "&hl=en-US&gl=US&ceid=US:en")
     ROLLING = "https://news.google.com/rss/search?q=" + urllib.parse.quote("OpenAI (funding OR revenue) when:30d")
-    FRED = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"
+    FRED = "https://fred.stlouisfed.org/data/BAMLH0A0HYM2"
 
     def tidy(self, cached=False, saved=("this-run",), remove=None):
         """What is left in (HTTP_CACHE, LAST_GOOD) after tidy_caches, in a run that saved the files named."""
@@ -515,8 +569,8 @@ class OldSavedResponses(unittest.TestCase):
 
 
 class LastGood(unittest.TestCase):
-    URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=BAMLH0A0HYM2"
-    GOOD = b"observation_date,BAMLH0A0HYM2\n2026-10-19,2.80\n2026-10-20,2.85\n"
+    URL = "https://fred.stlouisfed.org/data/BAMLH0A0HYM2"
+    GOOD = fred_page("BAMLH0A0HYM2", [("2026-10-19", "2.80"), ("2026-10-20", "2.85")])
 
     def test_saved_copy_is_used_and_said_so(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp), \
