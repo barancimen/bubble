@@ -30,7 +30,7 @@ The signals come mostly from three sources. The first is Ares's Fall 2026 newsle
 | Annuity sales | LIMRA press releases, read by DeepSeek, and a ninth news feed | `block_annuities` |
 | News, in eight feeds | Google News RSS, judged by DeepSeek | `block_news` |
 
-None of these needs an API key except DeepSeek, which reads its key from `DEEPSEEK_API_KEY` or `.deepseek_api_key`.
+None of these needs an API key except DeepSeek, which reads its key from `DEEPSEEK_API_KEY` or `.deepseek_api_key`. FRED's API key is optional and is read from `FRED_API_KEY` or `.fred_api_key`. Both files are ignored by git.
 
 ## Files
 
@@ -60,7 +60,11 @@ To rebuild and publish by hand, run `SEC_USER_AGENT="bubble-watch admin@example.
 
 Every download goes through `fetch`. It saves each response in `data/http_cache` so that `--cached` runs can replay it. It also keeps the last response that passed its checks in `data/last_good`. When a download fails or returns something other than data, such as a maintenance page, `fetch` uses the saved copy and says so on the page.
 
-`fred_series` reads each FRED series from its table page, `fred.stlouisfed.org/data/<series>`. In December 2026 FRED's bot filter began refusing a script's requests for `graph/fredgraph.csv` with HTTP 403, unless its servers already held a copy of the file, which they keep for about ten minutes. If the table pages are ever filtered too, the supported route is FRED's API at `api.stlouisfed.org`, which needs a free key. `_download` spaces out requests to the sites in `PAUSES`, which are FRED and Google News.
+`fred_series` has two ways to read a FRED series. With a key it asks FRED's API at `api.stlouisfed.org` first. If that fails, or there is no key, it reads the series' table page, `fred.stlouisfed.org/data/<series>`. `fetch_any` tries the ways in order. When a later one works, the earlier failure goes only to the log as a `NOTE` line, because the figures are still today's. When every way fails, it uses the newest saved copy from any of them and says so on the page. `fetch` is `fetch_any` with one way.
+
+`_download` adds the FRED key to the address only as it sends the request. The address that names the saved copies never holds the key, so it stays out of `data/`, the log and the page.
+
+In December 2026 FRED's bot filter began refusing a script's requests for `graph/fredgraph.csv` with HTTP 403, unless its servers already held a copy of the file, which they keep for about ten minutes. That is why the page moved off that address. `_download` spaces out requests to the sites in `PAUSES`, which are FRED's website and Google News.
 
 At the end of a full run, `tidy_caches` deletes the saved responses that no later run can read. In `data/http_cache` those are the files the run didn't write, because `--cached` replays only the last full run. In `data/last_good` they are the date slices of Google News searches saved on an earlier day. `search` splits a busy search into slices whose addresses hold dates counted from today, so those addresses are new every day.
 

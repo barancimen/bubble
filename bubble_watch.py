@@ -54,6 +54,28 @@ PAGE_URL = "https://gestaltschaft.com/bubble"
 LLMS_URL = "https://gestaltschaft.com/bubble/llms.txt"  # where site/src/worker.js serves llms.txt
 SEC_UA = os.environ.get("SEC_USER_AGENT", "bubble-watch admin@example.com")
 WEB_UA = "Mozilla/5.0 (X11; Linux x86_64)"
+FRED_KEY_FILE = os.path.join(HERE, ".fred_api_key")
+FRED_API_HOST = "api.stlouisfed.org"
+
+
+def fred_api_key():
+    """The key for FRED's API, from FRED_API_KEY or .fred_api_key next to this file, or "" when
+    there is none or it can't be a key. Without one, FRED series are read from their table pages."""
+    text = os.environ.get("FRED_API_KEY", "").strip()
+    if not text:
+        try:
+            with open(FRED_KEY_FILE) as f:
+                text = f.read().strip()
+        except OSError:
+            return ""
+    if not re.fullmatch(r"[0-9a-z]{32}", text):  # the form FRED gives its keys
+        if text:
+            print("NOTE: the FRED API key isn't 32 lower-case letters and digits, so it isn't used", file=sys.stderr)
+        return ""
+    return text
+
+
+FRED_API_KEY = fred_api_key()
 
 # Warning lines. Edit these to taste.
 BBB_WIDENING_BP = 30      # BBB spread this far above its 1-year low
@@ -187,6 +209,7 @@ def warn(text):
 def short_error(e):
     """An exception as one short line for the public page; the full text goes to the log."""
     text = re.sub(r"\b(sk|key|token|bearer)[-_ ][A-Za-z0-9_-]{8,}", "[redacted]", " ".join(str(e).split()), flags=re.I)
+    text = text.replace(FRED_API_KEY, "[redacted]") if FRED_API_KEY else text
     return text[:160] + ("…" if len(text) > 160 else "")
 
 
@@ -247,15 +270,18 @@ def retry_after(e):
 
 
 def _download(url, ua, tries):
-    """The response from the network (saved for --cached runs), or in a --cached run the saved one."""
+    """The response from the network (saved for --cached runs), or in a --cached run the saved one.
+    The FRED API's key is added to the address only as the request is sent. `url` never holds it,
+    so neither do the saved copies, their notes, the log or the page."""
     if CACHED:
         try:
             with open(_cache_path(url), "rb") as f:
                 return f.read()
         except OSError:
             raise RuntimeError(f"not saved by the last full run: {url}") from None
-    req = urllib.request.Request(url, headers={"User-Agent": ua} if ua else {})
     host = urllib.parse.urlsplit(url).hostname
+    key = FRED_API_KEY if host == FRED_API_HOST else ""
+    req = urllib.request.Request(url + (f"&api_key={key}" if key else ""), headers={"User-Agent": ua} if ua else {})
     for attempt in range(tries):
         if host in PAUSES:
             time.sleep(max(0, _last_request.get(host, 0.0) + PAUSES[host] - time.monotonic()))
@@ -266,10 +292,14 @@ def _download(url, ua, tries):
             break
         except urllib.error.HTTPError as e:
             if e.code == 404 or attempt == tries - 1:
+                if key:  # the error holds the address it was sent to, so a copy without it is raised
+                    raise urllib.error.HTTPError(url, e.code, e.msg, e.headers, None) from None
                 raise
             time.sleep(retry_after(e) if e.code == 429 else 5)
-        except OSError:  # covers URLError and timeouts
-            if attempt == tries - 1:
+        except Exception as e:  # OSError covers URLError and timeouts
+            if key and key in f"{e} {e!r}":
+                raise RuntimeError(f"{e}".replace(key, "[redacted]")) from None
+            if not isinstance(e, OSError) or attempt == tries - 1:
                 raise
             time.sleep(5)
     os.makedirs(HTTP_CACHE, exist_ok=True)
@@ -285,27 +315,41 @@ def describe(url):
     """A short name for where a response comes from, e.g. "fred.stlouisfed.org (BAMLH0A0HYM2)"."""
     u = urllib.parse.urlsplit(url)
     q = urllib.parse.parse_qs(u.query)
-    what = (q["id"][0] if "id" in q else "a news search" if "q" in q
+    what = (q["series_id"][0] if "series_id" in q else "a news search" if "q" in q
             else "/".join(u.path.rstrip("/").split("/")[-3 if u.hostname == "data.sec.gov" else -1:]))
     return f"{u.hostname} ({what})"
 
 
-def fetch(url, ua=WEB_UA, tries=3, check=None):
-    """The response body. check(url, body) raises if the body isn't the data asked for (such as a
-    maintenance page sent with status 200). A response that passes is kept in LAST_GOOD; when a
-    download fails or doesn't pass, that copy is used instead and the page says so, with the time
-    it was saved. A 404 is an answer (e.g. a concept a company doesn't report), so it is raised."""
+def saved_copy(url):
+    """(body, time saved) of the newest response from `url` that passed its checks, or None."""
+    path = os.path.join(LAST_GOOD, os.path.basename(_cache_path(url)))
     try:
-        body = _download(url, ua, tries)
-        if check:
-            check(url, body)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise
-        problem = e
-    except Exception as e:
-        problem = e
-    else:
+        with open(path, "rb") as f:
+            body = f.read()
+        with open(path + ".json") as f:
+            return body, json.load(f)["saved"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def fetch_any(ways):
+    """(position, body) of the first of `ways` that works. Each is (url, ua, tries, check), and
+    check(url, body) raises if the body isn't the data asked for (such as a maintenance page sent
+    with status 200). A response that passes is kept in LAST_GOOD. When every way fails, the newest
+    copy kept from any of them is used instead and the page says so, with the time it was saved.
+    When a later way works, the earlier failures go only to the log, since the figures are today's.
+    For a single way a 404 is an answer (e.g. a concept a company doesn't report), so it is raised."""
+    problems = []
+    for i, (url, ua, tries, check) in enumerate(ways):
+        try:
+            body = _download(url, ua, tries)
+            if check:
+                check(url, body)
+        except Exception as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code == 404 and len(ways) == 1:
+                raise
+            problems.append((describe(url), e))
+            continue
         if not CACHED:
             os.makedirs(LAST_GOOD, exist_ok=True)
             path = os.path.join(LAST_GOOD, os.path.basename(_cache_path(url)))
@@ -313,20 +357,32 @@ def fetch(url, ua=WEB_UA, tries=3, check=None):
                 with open(path + suffix + ".tmp", "wb") as f:
                     f.write(data)
                 os.replace(path + suffix + ".tmp", path + suffix)
-        return body
-    path = os.path.join(LAST_GOOD, os.path.basename(_cache_path(url)))
-    try:
-        with open(path, "rb") as f:
-            saved_body = f.read()
-        with open(path + ".json") as f:
-            saved = json.load(f)["saved"]
-    except (OSError, ValueError, KeyError):
-        raise problem from None
-    note = (f"Today's download from {describe(url)} failed ({short_error(problem)}), so this uses the copy "
-            f"saved at {saved} UTC.")
+        for name, problem in problems:
+            print(f"NOTE: The download from {name} failed ({short_error(problem)}), so {describe(url)} was read instead.",
+                  file=sys.stderr)
+        return i, body
+    newest = None  # (time saved, position, body); of two saved at the same time, the way tried first
+    for i, (url, *_) in enumerate(ways):
+        copy = saved_copy(url)
+        if copy and (newest is None or copy[1] > newest[0]):
+            newest = (copy[1], i, copy[0])
+    if newest is None:
+        for name, problem in problems[:-1]:
+            print(f"ERROR in the download from {name}: {short_error(problem)}", file=sys.stderr)
+        raise problems[-1][1] from None
+    saved, i, body = newest
+    (name, problem), others = problems[0], problems[1:]
+    note = (f"Today's download from {name} failed ({short_error(problem)})"
+            + "".join(f" and so did the one from {name} ({short_error(problem)})" for name, problem in others)
+            + f", so this uses the copy saved at {saved} UTC.")
     FALLBACKS.append(note)
     warn(note)
-    return saved_body
+    return i, body
+
+
+def fetch(url, ua=WEB_UA, tries=3, check=None):
+    """The response body, or the copy kept from an earlier run when today's download fails (see fetch_any)."""
+    return fetch_any([(url, ua, tries, check)])[1]
 
 
 DATED_SEARCH = re.compile(r"\bafter:\d{4}-\d{2}-\d{2} before:\d{4}-\d{2}-\d{2}")  # a date slice, as search() writes it
@@ -482,15 +538,43 @@ def fred_rows(series_id, body):
     return rows
 
 
+def fred_api_url(series_id):
+    """Where FRED's API gives every value of a series. _download adds the key."""
+    return f"https://{FRED_API_HOST}/fred/series/observations?series_id={series_id}&file_type=json"
+
+
+def fred_api_rows(series_id, body):
+    """[(date, value)], oldest first, from the FRED API's answer for a series. Raises if the
+    answer isn't a full list of values."""
+    try:
+        data = json.loads(body)
+        pairs = sorted((o["date"], o["value"]) for o in data["observations"])
+        count = int(data["count"])
+    except (ValueError, KeyError, TypeError):
+        raise RuntimeError(f"FRED's API sent something other than the values of {series_id}") from None
+    if count > len(pairs):  # one answer holds at most 100,000 values
+        raise RuntimeError(f"FRED's API sent {len(pairs)} of the {count} values of {series_id}")
+    if not all(isinstance(d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d, _ in pairs):
+        raise RuntimeError(f"FRED's API sent a date in another form for {series_id}")
+    rows = [(d, float(v)) for d, v in pairs if v != "."]  # a day without a value, such as a holiday, is "."
+    if not rows:
+        raise RuntimeError(f"FRED sent no values for {series_id}")
+    return rows
+
+
 def fred_series(series_id, scale=100):
     """[(date, value × scale)], oldest first. The spread series are in percent, so the default
     scale turns them into basis points; scale=1 keeps a series in its own units."""
-    # This reads the series' table page. FRED's bot filter refuses a script's request for
-    # graph/fredgraph.csv (HTTP 403 after a 10-second wait) unless its servers already hold a
-    # copy of the file, which they keep for about ten minutes. It doesn't filter the table pages.
-    # FRED stalls on browser-like user agents but answers Python's default one.
-    body = fetch(fred_url(series_id), ua=None, check=lambda url, body: fred_rows(series_id, body))
-    return [(d, round(v * scale, 6)) for d, v in fred_rows(series_id, body)]  # without float dust
+    # With a key (see fred_api_key) the series comes from FRED's API, and from its table page when
+    # the API fails. Without one only the table page is read. FRED's bot filter refuses a script's
+    # request for graph/fredgraph.csv (HTTP 403 after a 10-second wait) unless its servers already
+    # hold a copy of the file, which they keep for about ten minutes. It doesn't filter the table
+    # pages, though they stall on browser-like user agents and answer Python's default one.
+    ways = [(fred_url(series_id), 3, fred_rows)]
+    if FRED_API_KEY:  # one try, because the table page comes next
+        ways.insert(0, (fred_api_url(series_id), 1, fred_api_rows))
+    i, body = fetch_any([(url, None, tries, lambda url, body, read=read: read(series_id, body)) for url, tries, read in ways])
+    return [(d, round(v * scale, 6)) for d, v in ways[i][2](series_id, body)]  # without float dust
 
 
 def yahoo_closes(ticker, span="1y"):
@@ -3937,7 +4021,8 @@ def about():
         "<h3>Warning levels</h3>" + table(["Value", "What it applies to"], [[esc(v), esc(m)] for v, m in SETTINGS])
         + "<h3>Where the data come from</h3><p>The SEC asks clients to identify themselves with a name and contact address. "
         "Share prices come from Yahoo Finance and headlines from Google News, whose searches are listed in each news "
-        "section.</p>" + sources_table())
+        "section." + (" The FRED figures are read through FRED's API, which needs a key, and from the pages listed here when "
+                      "the API fails." if FRED_API_KEY else "") + "</p>" + sources_table())
 
 
 # ---------- the page as Markdown ----------

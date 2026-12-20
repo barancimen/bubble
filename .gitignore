@@ -1,5 +1,6 @@
 # Secrets
 .deepseek_api_key
+.fred_api_key
 
 # Python bytecode
 __pycache__/

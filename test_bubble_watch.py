@@ -14,6 +14,8 @@ from unittest import mock
 import bubble_watch as b
 
 b.LAST_GOOD = tempfile.mkdtemp()  # saved copies from tests stay out of data/
+b.FRED_API_KEY = ""  # the owner's key is never used here; the tests of the API set a made-up one
+KEY = "abcd" * 8     # has the form of a FRED API key
 
 TEXT = ("WINDSOR, Conn., June 11, 2026 — Total U.S. annuity sales were $107.4 billion in the first "
         "quarter of 2026, a 1% increase from the same period in 2025, according to results from "
@@ -27,6 +29,14 @@ REL = date(2026, 6, 11)
 
 def model_line(quarter="2026-Q1", total="107.4", change="1% increase", evidence=EVIDENCE, prefix="QUARTER "):
     return f"{prefix}{quarter} | TOTAL ${total} billion | CHANGE {change} | EVIDENCE {evidence}"
+
+
+def fred_answer(rows, count=None):
+    """The FRED API's answer for a series whose values are `rows` of (date, value as text)."""
+    return json.dumps({"observation_start": "1600-01-01", "observation_end": "9999-12-31", "units": "lin", "limit": 100000,
+                       "count": len(rows) if count is None else count, "offset": 0,
+                       "observations": [{"realtime_start": "2026-12-20", "realtime_end": "2026-12-20", "date": str(d), "value": v}
+                                        for d, v in rows]}).encode()
 
 
 def fred_page(series_id, rows, more=(), ends=None):
@@ -197,6 +207,153 @@ class FredTable(unittest.TestCase):
             b.fred_rows("GDP", fred_page("GDP", [("2026-07-01", ".")]))
         with self.assertRaises(ValueError):
             b.fred_rows("GDP", fred_page("GDP", [("2026-07-01", "n/a")]))
+
+
+class FredApi(unittest.TestCase):
+    """With a key fred_series reads FRED's API first and the table page when the API fails."""
+    API, PAGE = b.fred_api_url("BAMLH0A0HYM2"), b.fred_url("BAMLH0A0HYM2")
+    DENIED = urllib.error.HTTPError(API, 400, "Bad Request", {}, None)
+
+    def series(self, answers, key=KEY, now=datetime(2026, 12, 21, 3, 0, tzinfo=timezone.utc)):
+        """(rows, addresses asked for, what the log got) for fred_series, with each address answered from `answers`."""
+        asked, log = [], io.StringIO()
+        def download(url, ua, tries):
+            asked.append(url)
+            if isinstance(answers.get(url), bytes):
+                return answers[url]
+            raise answers.get(url) or RuntimeError("no answer")
+        with mock.patch.object(b, "_download", side_effect=download), mock.patch.object(b, "FRED_API_KEY", key), \
+                mock.patch.object(b, "CACHED", False), mock.patch.object(b, "NOW", now), mock.patch("sys.stderr", log):
+            return b.fred_series("BAMLH0A0HYM2"), asked, log.getvalue()
+
+    def test_reads_the_values_and_skips_days_without_one(self):
+        answer = fred_answer([("2026-12-24", "3.12"), ("2026-12-23", "3.10"), ("2026-12-25", "."), ("2026-12-28", "3.09")])
+        self.assertEqual(b.fred_api_rows("BAMLH0A0HYM2", answer), [("2026-12-23", 3.1), ("2026-12-24", 3.12), ("2026-12-28", 3.09)])
+
+    def test_refuses_an_answer_that_is_not_a_full_list_of_values(self):
+        cut_short = fred_answer([("2026-12-17", "3.71")], count=794)
+        refused = b'{"error_code":400,"error_message":"Bad Request.  The value for variable api_key is not registered."}'
+        for answer in (cut_short, refused, b"<title>Site Maintenance</title>", b"", fred_answer([("Dec 17", "3.71")]),
+                       fred_answer([("2026-12-25", ".")]), fred_page("BAMLH0A0HYM2", [("2026-12-17", "3.71")])):
+            with self.assertRaises(RuntimeError, msg=answer[:40]):
+                b.fred_api_rows("BAMLH0A0HYM2", answer)
+        with self.assertRaises(ValueError):
+            b.fred_api_rows("BAMLH0A0HYM2", fred_answer([("2026-12-17", "n/a")]))
+
+    def test_the_api_is_read_first_and_the_table_page_is_left_alone(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp), mock.patch.object(b, "FALLBACKS", []):
+            rows, asked, log = self.series({self.API: fred_answer([("2026-12-16", "3.89"), ("2026-12-17", "3.71")])})
+            self.assertEqual((rows, asked, log, b.FALLBACKS), ([("2026-12-16", 389.0), ("2026-12-17", 371.0)], [self.API], "", []))
+
+    def test_without_a_key_only_the_table_page_is_read(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp):
+            rows, asked, _ = self.series({self.PAGE: fred_page("BAMLH0A0HYM2", [("2026-12-17", "3.71")])}, key="")
+            self.assertEqual((rows, asked), ([("2026-12-17", 371.0)], [self.PAGE]))
+
+    def test_the_table_page_is_read_when_the_api_fails(self):
+        page = fred_page("BAMLH0A0HYM2", [("2026-12-17", "3.71")])
+        for failure in (self.DENIED, fred_answer([("2026-12-17", "3.71")], count=5), TimeoutError("The read operation timed out")):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp), \
+                    mock.patch.object(b, "FALLBACKS", []), mock.patch.object(b, "WARNINGS", []):
+                rows, asked, log = self.series({self.API: failure, self.PAGE: page})
+                self.assertEqual((rows, asked), ([("2026-12-17", 371.0)], [self.API, self.PAGE]))
+                self.assertEqual((b.FALLBACKS, b.WARNINGS), ([], []))  # today's figures, so nothing for the page to say
+                self.assertIn("NOTE: The download from api.stlouisfed.org (BAMLH0A0HYM2) failed", log)
+                self.assertIn("so fred.stlouisfed.org (BAMLH0A0HYM2) was read instead", log)
+                self.assertEqual(b.saved_copy(self.PAGE)[0], page)
+                self.assertIsNone(b.saved_copy(self.API))  # a failed answer is never kept
+
+    def test_the_newest_saved_copy_is_used_when_both_fail(self):
+        early, late = (datetime(2026, 12, d, 3, 0, tzinfo=timezone.utc) for d in (20, 21))
+        page, answer = fred_page("BAMLH0A0HYM2", [("2026-12-17", "3.71")]), fred_answer([("2026-12-18", "3.80")])
+        both_fail = {self.API: self.DENIED, self.PAGE: b"<title>Access Denied</title>"}
+        for first, second, want in ((({self.PAGE: page}, ""), ({self.API: answer}, KEY), ("2026-12-18", 380.0)),
+                                    (({self.API: answer}, KEY), ({self.API: self.DENIED, self.PAGE: page}, KEY), ("2026-12-17", 371.0))):
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp), \
+                    mock.patch.object(b, "FALLBACKS", []), mock.patch.object(b, "WARNINGS", []):
+                self.series(first[0], key=first[1], now=early)
+                self.series(second[0], key=second[1], now=late)
+                rows, asked, _ = self.series(both_fail)
+                self.assertEqual((rows[-1], asked), (want, [self.API, self.PAGE]))
+                self.assertEqual(b.FALLBACKS, [
+                    "Today's download from api.stlouisfed.org (BAMLH0A0HYM2) failed (HTTP Error 400: Bad Request) and so did the "
+                    "one from fred.stlouisfed.org (BAMLH0A0HYM2) (fred.stlouisfed.org sent a page without the table for "
+                    "BAMLH0A0HYM2 (Access Denied)), so this uses the copy saved at 2026-12-21 03:00 UTC."])
+                self.assertEqual(b.WARNINGS, b.FALLBACKS)
+
+    def test_both_failing_with_nothing_saved_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "LAST_GOOD", tmp):
+            with self.assertRaises(RuntimeError) as raised:
+                self.series({self.API: self.DENIED, self.PAGE: b"<title>Access Denied</title>"})
+            self.assertIn("Access Denied", str(raised.exception))
+
+    def test_the_key_must_have_the_form_of_one(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(b, "FRED_KEY_FILE", os.path.join(tmp, "key")), \
+                mock.patch("sys.stderr", io.StringIO()) as log:
+            for env, file, want in ((KEY, None, KEY), (f" {KEY}\n", None, KEY), ("", f"{KEY}\n", KEY), ("", None, ""), ("", "", ""),
+                                    (KEY.upper(), None, ""), (KEY[:-1], None, ""), ("", f"{KEY}\n{KEY}\n", ""), (KEY + "&x=1", None, "")):
+                if os.path.exists(b.FRED_KEY_FILE):
+                    os.remove(b.FRED_KEY_FILE)
+                if file is not None:
+                    with open(b.FRED_KEY_FILE, "w") as f:
+                        f.write(file)
+                with mock.patch.dict(os.environ, {"FRED_API_KEY": env}):
+                    self.assertEqual(b.fred_api_key(), want, (env, file))
+            self.assertNotIn(KEY[:8], log.getvalue().lower())  # a key that isn't used isn't printed either
+
+
+class FredKeyStaysPrivate(unittest.TestCase):
+    """_download sends the key to FRED's API and to no one else, and keeps it out of everything it leaves behind."""
+    API = b.fred_api_url("GDP")
+
+    def download(self, url, response, tries=1):
+        """(body or the error raised, addresses requested, every byte left in the two folders of saved responses)."""
+        sent = []
+        def urlopen(req, timeout):
+            sent.append(req.full_url)
+            if isinstance(response, Exception) or callable(response):
+                raise response(req.full_url) if callable(response) else response
+            return io.BytesIO(response)
+        with tempfile.TemporaryDirectory() as cache, tempfile.TemporaryDirectory() as good, mock.patch.object(b, "HTTP_CACHE", cache), \
+                mock.patch.object(b, "LAST_GOOD", good), mock.patch.object(b, "CACHED", False), mock.patch.object(b, "SAVED", set()), \
+                mock.patch.object(b, "FRED_API_KEY", KEY), mock.patch.object(b.time, "sleep"), \
+                mock.patch.object(b.urllib.request, "urlopen", side_effect=urlopen):
+            try:
+                out = b.fetch_any([(url, None, tries, None)])[1]
+            except Exception as e:
+                out = e
+            left = b""
+            for folder in (cache, good):
+                for name in sorted(os.listdir(folder)):
+                    with open(os.path.join(folder, name), "rb") as f:
+                        left += name.encode() + f.read()
+        return out, sent, left
+
+    def test_the_key_goes_only_to_the_api(self):
+        body, sent, left = self.download(self.API, b"{}")
+        self.assertEqual((body, sent), (b"{}", [self.API + "&api_key=" + KEY]))
+        self.assertIn(self.API.encode(), left)  # the note beside the saved copy names the address
+        self.assertNotIn(KEY.encode(), left)
+        for url in (b.fred_url("GDP"), "https://example.com/fred/series/observations?series_id=GDP"):
+            self.assertEqual(self.download(url, b"x")[1], [url])
+
+    def test_an_error_does_not_carry_the_key(self):
+        refused = lambda sent_to: urllib.error.HTTPError(sent_to, 400, "Bad Request", {}, None)
+        odd = lambda sent_to: ValueError(f"can't open {sent_to}")
+        unreachable = lambda sent_to: urllib.error.URLError(f"no route to {sent_to}")
+        for response, kind in ((refused, urllib.error.HTTPError), (odd, RuntimeError), (unreachable, RuntimeError)):
+            error, sent, left = self.download(self.API, response)
+            self.assertIsInstance(error, kind)
+            self.assertIn(KEY, sent[0])
+            for text in (str(error), repr(error), str(getattr(error, "url", "")), str(getattr(error, "filename", "")),
+                         b.short_error(error), b.describe(self.API)):
+                self.assertNotIn(KEY, text)
+            self.assertNotIn(KEY.encode(), left)
+        self.assertEqual(self.download(self.API, refused)[0].code, 400)
+
+    def test_a_shortened_error_never_shows_the_key(self):
+        with mock.patch.object(b, "FRED_API_KEY", KEY):
+            self.assertEqual(b.short_error(RuntimeError(f"bad address ?api_key={KEY}")), "bad address ?api_key=[redacted]")
 
 
 class Spreads(unittest.TestCase):
