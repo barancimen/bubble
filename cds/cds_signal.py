@@ -723,7 +723,9 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
             out.append(f'<line x1="{ml - 5}" x2="{ml}" y1="{yy:.1f}" y2="{yy:.1f}" stroke="{PRICE_COLOR}"/>')
             out.append(f'<text x="{ml - 9}" y="{yy + 4.5:.1f}" text-anchor="end" fill="{PRICE_COLOR}">{_money(i * price_step(hi))}</text>')
         pts = " ".join(f"{x(d):.1f},{yp(c):.1f}" for d, c in closes)
-        out.append(f'<polyline points="{pts}" fill="none" stroke="{PRICE_COLOR}" stroke-width="1.5" stroke-linejoin="round"/>')
+        # Drawn last, over the dots and diamonds, and transparent to the pointer so that their tooltips still show.
+        price_line = (f'<polyline points="{pts}" fill="none" stroke="{PRICE_COLOR}" stroke-width="1.5" '
+                      'stroke-linejoin="round" pointer-events="none"/>')
         d, c = closes[-1]
         newest.append((d, yp(c), f"${c:,.0f}" if c >= 100 else f"${c:,.2f}", PRICE_COLOR))
 
@@ -769,6 +771,8 @@ def svg_chart(ticker, data, closes, start, end, top=None, reported=(), w=960):
             xx, yy = x(d), y(p)
             out.append(f'<path d="M{xx:.1f},{yy - 7:.1f}L{xx + 6:.1f},{yy:.1f}L{xx:.1f},{yy + 7:.1f}L{xx - 6:.1f},{yy:.1f}Z" '
                        f'fill="{NEWS_COLOR}" stroke="#fff" stroke-width="1.5"><title>{esc(tip)}</title></path>')
+    if closes:
+        out.append(price_line)
     if have and not have[-1].unresolved:
         newest.append((have[-1].mid, y(have[-1].median), f"{have[-1].median * 100:.0f}%", PD_COLOR))
     newest.sort(key=lambda v: v[1])
