@@ -189,6 +189,38 @@ class CouponDateTest(unittest.TestCase):
                 self.assertAlmostEqual(c.par_spread(t["hazard"], t["T"]), spread, places=4)
 
 
+class ContradictoryEvidence(unittest.TestCase):
+    """CoreWeave in December 2026: buyers paid throughout, but its price fell just before the coupon date."""
+
+    def ups(self, levels, coupon=0.05):
+        """Up-front trades as _sides takes them, from (day, true par spread) pairs."""
+        out = []
+        for day, spread in levels:
+            T = (date(2031, 12, 20) - day).days / 365.25
+            acc = c._accrued(day, coupon)
+            clean = c._flat_upfront(c._implied_hazard(0, T, spread), T, coupon)
+            out.append((dict(trade=day, T=T, coupon=coupon), abs(clean - acc), acc))
+        return out
+
+    def test_a_market_move_before_the_coupon_date_does_not_decide(self):
+        december = [(14, .1299), (15, .1281), (16, .1294), (17, .1180), (18, .1163), (21, .1133), (22, .1101)]
+        self.assertEqual(c._imm_tests(self.ups([(date(2026, 12, d), s) for d, s in december]), c.R), {})
+
+    def sides(self, levels):
+        """_sides with one coupon-date test saying the buyer paid on Sep 21 and one the seller on Dec 21."""
+        tests = {date(2026, 9, 21): 1, date(2026, 12, 21): -1}
+        with mock.patch.object(c, "_imm_tests", return_value=tests):
+            return c._sides([], self.ups(levels), 0.05, c.R)
+
+    def test_no_change_of_payer_when_the_price_would_have_to_jump(self):
+        levels = [(date(2026, 9, 21), .083), (date(2026, 10, 5), .085), (date(2026, 11, 5), .12), (date(2026, 12, 4), .126)]
+        self.assertEqual(self.sides(levels), [None] * 4)
+
+    def test_the_payer_changes_where_the_payment_passes_zero(self):
+        levels = [(date(2026, 9, 22), .083), (date(2026, 10, 5), .07), (date(2026, 10, 20), .056), (date(2026, 11, 5), .05), (date(2026, 12, 4), .04)]
+        self.assertEqual(self.sides(levels), [1, 1, 1, -1, -1])
+
+
 class Cleaning(unittest.TestCase):
     def test_lifecycle_records_are_not_prices(self):
         day, start = date(2026, 8, 10), date(2026, 1, 1)

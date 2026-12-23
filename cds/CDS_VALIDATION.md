@@ -82,9 +82,12 @@ Vendors differ by 5–10% on the same day, and posts cluster on record days.
    - a coupon-date test: accrual restarts on each coupon date, so the right reading runs straight
      through it and the wrong one jumps by about twice the accrued coupon. It compares the last
      5 days before with the first 4 after, and decides only if one reading jumps at most 2/3 as
-     much as the other. A quote within 30 days that disagrees overrules it;
+     much as the other. The net cash on the nearest trading day on each side must also move the
+     way that reading predicts (since 2026-12-23). A quote within 30 days that disagrees overrules it;
    - evidence on both sides of a trade that agrees settles it; where it disagrees, the side flips
      on the day the net cash came closest to zero; evidence on one side only counts within 30 days.
+     If that flip would move the price more than 2× between neighbouring trading days, the trades in
+     between stay unsettled (since 2026-12-23).
    Trades still unsettled keep both readings. A month where most are unsettled takes whichever of
    its two readings is closer, on a log scale, to the nearest settled month on each side
    (`infer_sides`), settling runs of such months outward from the known ones. The two readings are
@@ -155,3 +158,22 @@ ten companies. These are in `published_levels.csv` as holdout rows dated 2026-11
 November 13 to 20 gave MSFT 49 (Bloomberg 48), GOOGL 87 (85), AMZN 95 (94), META 112 (112), NVDA 122
 (129), AVGO 177 (179), SPACEX 265 (266) and ORCL 313 (316). CoreWeave and AMD had no settled trades in
 that week. SoftBank has no usable US-dollar trades and isn't priced.
+
+## Fix of 2026-12-23: CoreWeave shown at 6–11% instead of 58–63%
+
+Once two trades after the December 21 coupon date were in, the coupon-date test decided that sellers had
+paid CoreWeave's up-fronts. The price had fallen by about 130bp in the days before that date, which
+outweighed the accrued coupon. The flip rule then applied the seller reading to every trade back to
+September 25, which needed the price to go from 854bp to 252bp overnight. CoreWeave has no quoted spreads
+to overrule a wrong test.
+
+Two checks were added to point 3. On the ten coupon-date tests that had decided by then, the nearest
+trading days agree with the eight that match quotes, published levels or neighbouring prices, and disagree
+with the two wrong ones (CoreWeave and Oracle in December; Oracle's was already overruled by quotes).
+Genuine flips move the price by 1.02 to 1.25 times. Either check alone corrects CoreWeave, and no other
+company's months changed.
+
+These checks were designed with the published levels in view, so this isn't an out-of-sample result. Settled
+trades now give CoreWeave 1,075bp around October 15 (published 1,038) and 1,122bp around October 19 (1,082).
+November and December are settled by the months before them, at 62% and 63%. The published 1,145bp around
+November 19 is a 61.5% chance.

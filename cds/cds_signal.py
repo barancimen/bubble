@@ -19,6 +19,7 @@ result is sensitive to that assumption. Used by the AI bubble dashboard
 """
 import bisect
 import csv
+import functools
 import io
 import json
 import math
@@ -68,6 +69,7 @@ RESCALE_DAYS, RESCALE_SLACK = 10, 1.25  # see _rescaled_spread
 INDEX_LEG_COPIES = 20      # a payment repeated on this many lines of one file is an index trade
 IMM_PRE, IMM_POST = 5, 4   # days before/after a coupon date compared by _imm_tests
 EVIDENCE_GAP = 30          # days within which direction evidence counts as close
+FLIP_RATIO = 2             # a change of payer that moves the price by more than this isn't believed
 MIN_DAYS = 3               # months with fewer trading days are shown as thin
 OUTLIER_RATIO, OUTLIER_DAYS = 3, 5  # see _drop_outliers
 
@@ -262,7 +264,10 @@ def _imm_tests(ups, rec):
     without saying who paid it. Accrual restarts on each coupon date: read the right way, prices
     run straight through it; read the wrong way they jump by about twice the accrued coupon. The
     last few days before and the first few after are compared, so that real market moves stay
-    small, and a test decides only if one reading jumps at most 2/3 as much as the other."""
+    small, and a test decides only if one reading jumps at most 2/3 as much as the other. A market
+    move within those days can still outweigh the accrued coupon, so the nearest trading day on
+    each side has to agree: the restart raises the net cash if the buyer pays it and lowers it if
+    the seller does."""
     out = {}
     if not ups:
         return out
@@ -278,7 +283,10 @@ def _imm_tests(ups, rec):
                 jump = {side: abs(st.median(_spread_bp(side, u, rec) for u in post)
                                   - st.median(_spread_bp(side, u, rec) for u in pre)) for side in (1, -1)}
                 small, big = sorted(jump, key=jump.get)
-                if jump[small] <= 2 / 3 * jump[big]:
+                last, first = max(map(stepin, pre)), min(map(stepin, post))
+                net = lambda group, day: st.median(u[1] / u[0]["T"] for u in group if stepin(u) == day)
+                change = net(post, first) - net(pre, last)
+                if jump[small] <= 2 / 3 * jump[big] and change * small > 0:
                     out[d0] = small
         y, m = (y + 1, 1) if m == 12 else (y, m + 1)
     return out
@@ -288,9 +296,12 @@ def _sides(quotes, ups, coupon, rec):
     """[side] for one coupon's up-front trades: +1 if the buyer paid the net cash, -1 if the seller
     did, None if the data don't say. A trade where only one reading is possible is settled by
     that. Evidence for the others: quoted spreads (whoever pays the net cash at that spread) and
-    coupon-date tests; a quote within EVIDENCE_GAP days overrules a test that disagrees with it. Evidence on both sides of a trade that agrees settles it; where it
-    disagrees, the side flips on the day the net cash came closest to zero. A trade with evidence
-    on one side only is settled if that evidence is within EVIDENCE_GAP days."""
+    coupon-date tests; a quote within EVIDENCE_GAP days overrules a test that disagrees with it.
+    Evidence on both sides of a trade that agrees settles it; where it disagrees, the side flips on
+    the day the net cash came closest to zero. If that flip would move the price by more than
+    FLIP_RATIO times from one trading day to the next, the evidence contradicts itself and the
+    trades in between stay unsettled. A trade with evidence on one side only is settled if that
+    evidence is within EVIDENCE_GAP days."""
     # A reading that needs a negative default rate (or more than certain default) is impossible,
     # which settles that trade. It isn't evidence for others: a garbled print looks the same.
     forced = {}
@@ -312,9 +323,25 @@ def _sides(quotes, ups, coupon, rec):
         return [forced.get(k) for k in range(len(ups))]
     ev_days = [d for d, _ in evidence]
     by_day = {}
-    for base, paid, _ in ups:
-        by_day.setdefault(base["trade"], []).append(paid / base["T"])
-    net = {d: st.median(v) for d, v in by_day.items()}  # net cash per year of maturity
+    for u in ups:
+        by_day.setdefault(u[0]["trade"], []).append(u)
+    net = {d: st.median(paid / base["T"] for base, paid, _ in v) for d, v in by_day.items()}  # net cash per year of maturity
+
+    @functools.cache
+    def flip_day(before, after):
+        """The first day of after's side, or None if the price would have to jump there."""
+        between = [d for d in net if before[0] < d < after[0]]
+        if not between:
+            return after[0]
+        flip = min(between, key=net.get)
+        earlier = max((d for d in net if before[0] <= d < flip), default=None)
+        if earlier:
+            a, b = (st.median(_spread_bp(side, u, rec) for u in by_day[d])
+                    for d, side in ((earlier, before[1]), (flip, after[1])))
+            if max(a, b) > FLIP_RATIO * min(a, b):
+                return None
+        return flip
+
     out = []
     for k, (base, _, _) in enumerate(ups):
         if k in forced:
@@ -325,9 +352,8 @@ def _sides(quotes, ups, coupon, rec):
         before = evidence[i - 1] if i else None
         after = evidence[i] if i < len(evidence) else None
         if before and after and before[1] != after[1]:
-            between = [d for d in net if before[0] < d < after[0]]
-            flip = min(between, key=net.get) if between else after[0]
-            out.append(before[1] if day < flip else after[1])
+            flip = flip_day(before, after)
+            out.append(None if flip is None else before[1] if day < flip else after[1])
         elif before and after:
             out.append(before[1])
         else:
